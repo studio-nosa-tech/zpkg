@@ -181,6 +181,29 @@ func TestApplyCompanion(t *testing.T) {
 	}
 }
 
+func TestBuildFailureRollsBack(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	tree := t.TempDir()
+	dir := writeTestRecipe(t, tree, "stable", "core", "foo", "1.0", map[string]string{
+		"revision": "4\n",
+		"build":    "#!/bin/sh\nset -e\nexit 1\n",
+	})
+	if _, err := Run(context.Background(), Options{
+		Tree: tree, Channel: "stable", Packages: []string{"foo"}, Version: "2.0",
+		Apply: true, Build: true, NoSandbox: true, Cache: t.TempDir(),
+	}); err == nil {
+		t.Fatal("build failure was accepted")
+	}
+	if got := readFile(t, filepath.Join(dir, "version")); got != "1.0\n" {
+		t.Fatalf("version was not rolled back: %q", got)
+	}
+	if got := readFile(t, filepath.Join(dir, "revision")); got != "4\n" {
+		t.Fatalf("revision was not restored: %q", got)
+	}
+}
+
 func TestApplyBuildGate(t *testing.T) {
 	if _, err := exec.LookPath("bash"); err != nil {
 		t.Skip("bash not available")
