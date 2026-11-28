@@ -77,6 +77,14 @@ func Fetch(rawurl, cacheDir string) (string, error) {
 // indexes, detached signatures and recipe tarballs must not be served from a
 // stale cache: a new signed index has to be seen on the next command.
 func FetchFresh(rawurl, cacheDir string) (string, error) {
+	return FetchFreshWithClient(rawurl, cacheDir, http.DefaultClient)
+}
+
+// FetchFreshWithClient is FetchFresh with a caller-supplied HTTP client.
+// "zpkg bump" uses it with a timeout and an API token for checksum
+// calculation; a stale cache entry with the same file name must never be
+// reused for a new version.
+func FetchFreshWithClient(rawurl, cacheDir string, client *http.Client) (string, error) {
 	u, err := url.Parse(rawurl)
 	if err != nil {
 		return "", fmt.Errorf("bad source URL %q: %w", rawurl, err)
@@ -101,7 +109,7 @@ func FetchFresh(rawurl, cacheDir string) (string, error) {
 		os.Remove(tmp)
 		return "", err
 	}
-	if err := download(rawurl, tmp); err != nil {
+	if err := downloadWithClient(client, rawurl, tmp); err != nil {
 		os.Remove(tmp)
 		return "", err
 	}
@@ -113,7 +121,14 @@ func FetchFresh(rawurl, cacheDir string) (string, error) {
 }
 
 func download(rawurl, dst string) error {
-	resp, err := http.Get(rawurl)
+	return downloadWithClient(http.DefaultClient, rawurl, dst)
+}
+
+func downloadWithClient(client *http.Client, rawurl, dst string) error {
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Get(rawurl)
 	if err != nil {
 		return err
 	}

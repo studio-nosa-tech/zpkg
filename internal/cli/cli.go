@@ -10,7 +10,7 @@ import (
 )
 
 // Version is the zpkg release version shipped by this source tree.
-const Version = "0.5.0"
+const Version = "0.6.0"
 
 const usage = `zpkg - ZIGNOS package manager (v` + Version + `)
 
@@ -75,6 +75,15 @@ Usage:
   zpkg overlay sync [name]    update overlays (all when name is omitted)
   zpkg overlay remove <name> [--keep-tree]
                               remove an overlay; installed packages stay
+  zpkg bump --check [pkg...] [--tree DIR] [--channel CH|--all-channels] [--json]
+  zpkg bump <pkg> [version] [--tree DIR] [--channel CH|--all-channels]
+            [--apply] [--source URL|PATH] [--build] [--no-sandbox]
+            [--allow-downgrade] [--accept-retag] [--allow-series-change]
+            [--keep-revision] [--no-build-rewrite] [--commit] [--pr] [--yes]
+                              update a recipe from update.conf or an explicit
+                              version; --check is read-only, --apply rewrites
+                              only after validation, --build verifies the
+                              result and rolls back on failure
   zpkg key generate --private <path> [--public <path>]
                               create an Ed25519 signing key pair
   zpkg key import <pubkey>... add a trusted repository/recipe signing key
@@ -274,6 +283,8 @@ func Run(args []string) error {
 		return cmdSync(rest)
 	case "overlay":
 		return cmdOverlay(rest)
+	case "bump":
+		return cmdBump(rest)
 	case "key":
 		return cmdKey(rest)
 	case "sign":

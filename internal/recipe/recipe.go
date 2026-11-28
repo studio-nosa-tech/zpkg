@@ -413,6 +413,16 @@ func load(dir, name, dirSlot string, hasSlot bool) (*Recipe, error) {
 	return r, nil
 }
 
+// LoadDir loads a recipe from an explicit directory. It is used by
+// "zpkg bump" to validate a rewritten recipe in a temporary directory
+// before anything is written into the real tree.
+func LoadDir(dir, name string) (*Recipe, error) {
+	if err := validName(name); err != nil {
+		return nil, err
+	}
+	return load(dir, name, "", false)
+}
+
 func validName(name string) error {
 	if name == "" {
 		return fmt.Errorf("empty package name")

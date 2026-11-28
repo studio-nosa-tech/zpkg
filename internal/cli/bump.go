@@ -1,0 +1,299 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/studio-nosa-tech/zpkg/internal/bump"
+)
+
+const bumpUsage = `zpkg bump — update recipe versions from explicit versions or upstream metadata
+
+Usage:
+  zpkg bump --check [pkg...] [--tree DIR] [--channel CH|--all-channels] [--json]
+  zpkg bump <pkg> [version] [--tree DIR] [--channel CH|--all-channels]
+            [--apply] [--source URL|PATH] [--build] [--no-sandbox]
+            [--allow-downgrade] [--accept-retag] [--allow-series-change]
+            [--keep-revision] [--no-build-rewrite] [--commit] [--pr] [--yes]
+            [--stable V] [--testing V] [--unstable V] [--cache DIR] [--json]
+
+Only recipes with update.conf participate in automatic detection. --check is
+read-only. --apply writes version/sources/checksums/build/revision changes
+only after validation; --build verifies the result and rolls back on failure.
+--pr requires --build and --yes.
+`
+
+func cmdBump(args []string) error {
+	var o bump.Options
+	var check bool
+	var packages []string
+	var version string
+	var exitCode bool
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-h" || a == "--help":
+			fmt.Print(bumpUsage)
+			return nil
+		case a == "--check":
+			check = true
+		case a == "--apply":
+			o.Apply = true
+		case a == "--all-channels":
+			o.All = true
+		case a == "--build":
+			o.Build = true
+		case a == "--no-sandbox":
+			o.NoSandbox = true
+		case a == "--force":
+			o.Force = true
+		case a == "--allow-downgrade":
+			o.AllowDowngrade = true
+		case a == "--accept-retag":
+			o.AcceptRetag = true
+		case a == "--allow-series-change":
+			o.AllowSeriesChange = true
+		case a == "--keep-revision":
+			o.KeepRevision = true
+		case a == "--no-build-rewrite":
+			o.NoBuildRewrite = true
+		case a == "--commit":
+			o.Commit = true
+		case a == "--pr":
+			o.PR = true
+		case a == "--yes" || a == "-y":
+			o.Yes = true
+		case a == "--json":
+			o.JSON = true
+		case a == "--exit-code":
+			exitCode = true
+		case a == "--tree" || a == "--cache" || a == "--source" || a == "--channel" ||
+			a == "--stable" || a == "--testing" || a == "--unstable":
+			if i+1 >= len(args) {
+				return fmt.Errorf("%s needs an argument", a)
+			}
+			i++
+			if err := setBumpValue(&o, a, args[i]); err != nil {
+				return err
+			}
+		case strings.HasPrefix(a, "--tree="):
+			o.Tree = strings.TrimPrefix(a, "--tree=")
+		case strings.HasPrefix(a, "--cache="):
+			o.Cache = strings.TrimPrefix(a, "--cache=")
+		case strings.HasPrefix(a, "--source="):
+			o.Source = strings.TrimPrefix(a, "--source=")
+		case strings.HasPrefix(a, "--channel="):
+			o.Channel = strings.TrimPrefix(a, "--channel=")
+		case strings.HasPrefix(a, "--stable="):
+			setBumpVersion(&o, "stable", strings.TrimPrefix(a, "--stable="))
+		case strings.HasPrefix(a, "--testing="):
+			setBumpVersion(&o, "testing", strings.TrimPrefix(a, "--testing="))
+		case strings.HasPrefix(a, "--unstable="):
+			setBumpVersion(&o, "unstable", strings.TrimPrefix(a, "--unstable="))
+		case strings.HasPrefix(a, "-"):
+			return fmt.Errorf("unknown option %q", a)
+		default:
+			if len(packages) == 0 {
+				packages = append(packages, a)
+			} else if version == "" {
+				version = a
+			} else {
+				return fmt.Errorf("unexpected argument %q", a)
+			}
+		}
+	}
+	o.Packages = packages
+	o.Version = version
+	if check {
+		o.Apply = false
+	}
+	if o.PR {
+		o.Commit = true
+	}
+	if o.Commit && !o.Apply {
+		return fmt.Errorf("--commit/--pr needs --apply")
+	}
+	if o.Apply && len(packages) == 0 {
+		return fmt.Errorf("bump --apply needs a package name")
+	}
+	if !check && !o.Apply && len(packages) == 0 {
+		return fmt.Errorf("usage: zpkg bump --check [pkg...] or zpkg bump <pkg> [version] --apply")
+	}
+	plans, err := bump.Run(context.Background(), o)
+	if err != nil {
+		return err
+	}
+	if o.Apply {
+		for _, p := range plans {
+			switch p.Status {
+			case bump.StatusManual:
+				return fmt.Errorf("%s/%s: %s; pass a version or add update.conf", p.Channel, p.Package, p.Note)
+			case bump.StatusDowngrade:
+				return fmt.Errorf("%s/%s: %s; use --allow-downgrade", p.Channel, p.Package, p.Note)
+			}
+		}
+	}
+	printBumpPlans(plans, o, check)
+	if check && exitCode {
+		for _, p := range plans {
+			if p.Status == bump.StatusUpdate {
+				os.Exit(2)
+			}
+		}
+	}
+	return nil
+}
+
+func setBumpValue(o *bump.Options, key, value string) error {
+	switch key {
+	case "--tree":
+		o.Tree = value
+	case "--cache":
+		o.Cache = value
+	case "--source":
+		o.Source = value
+	case "--channel":
+		o.Channel = value
+	case "--stable":
+		setBumpVersion(o, "stable", value)
+	case "--testing":
+		setBumpVersion(o, "testing", value)
+	case "--unstable":
+		setBumpVersion(o, "unstable", value)
+	}
+	return nil
+}
+
+func setBumpVersion(o *bump.Options, channel, version string) {
+	if o.Versions == nil {
+		o.Versions = map[string]string{}
+	}
+	o.Versions[channel] = version
+}
+
+type bumpJSON struct {
+	Schema int             `json:"schema"`
+	Tree   string          `json:"tree"`
+	Items  []bumpJSONEntry `json:"items"`
+}
+
+type bumpJSONEntry struct {
+	Channel   string         `json:"channel"`
+	Package   string         `json:"package"`
+	Slot      string         `json:"slot,omitempty"`
+	Current   string         `json:"current"`
+	Candidate string         `json:"candidate,omitempty"`
+	Type      string         `json:"type"`
+	Status    string         `json:"status"`
+	Note      string         `json:"note,omitempty"`
+	Sources   []string       `json:"sources,omitempty"`
+	Changes   []string       `json:"changes,omitempty"`
+	Applied   bool           `json:"applied,omitempty"`
+	Built     bool           `json:"built,omitempty"`
+	Commit    string         `json:"commit,omitempty"`
+	Branch    string         `json:"branch,omitempty"`
+	PRURL     string         `json:"pr_url,omitempty"`
+	Companion *bumpJSONEntry `json:"companion,omitempty"`
+}
+
+func printBumpPlans(plans []*bump.Plan, o bump.Options, check bool) {
+	if o.JSON {
+		out := bumpJSON{Schema: 1}
+		for _, p := range plans {
+			if out.Tree == "" {
+				out.Tree = p.Tree
+			}
+			e := bumpJSONEntry{
+				Channel: p.Channel, Package: p.Package, Slot: p.Slot,
+				Current: p.Current, Candidate: p.Candidate, Type: string(p.Type),
+				Status: string(p.Status), Note: p.Note, Sources: p.NewSources,
+				Applied: p.Applied, Built: p.Built, Commit: p.Commit, Branch: p.Branch, PRURL: p.PRURL,
+			}
+			for _, c := range p.Changes {
+				if c.Delete {
+					e.Changes = append(e.Changes, "- "+c.Rel)
+				} else {
+					e.Changes = append(e.Changes, "~ "+c.Rel)
+				}
+			}
+			if p.Companion != nil {
+				c := p.Companion
+				e.Companion = &bumpJSONEntry{
+					Channel: c.Channel, Package: c.Package, Slot: c.Slot,
+					Current: c.Current, Candidate: c.Candidate, Type: string(c.Type),
+					Status: string(c.Status), Applied: c.Applied, Built: c.Built,
+				}
+				for _, ch := range c.Changes {
+					if ch.Delete {
+						e.Companion.Changes = append(e.Companion.Changes, "- "+ch.Rel)
+					} else {
+						e.Companion.Changes = append(e.Companion.Changes, "~ "+ch.Rel)
+					}
+				}
+			}
+			out.Items = append(out.Items, e)
+		}
+		data, err := json.MarshalIndent(out, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "zpkg: %v\n", err)
+			return
+		}
+		os.Stdout.Write(append(data, '\n'))
+		return
+	}
+	phase("Bump plan")
+	fmt.Printf("%-10s %-20s %-16s %-16s %-8s %-12s %s\n",
+		"CHANNEL", "PACKAGE", "CURRENT", "CANDIDATE", "TYPE", "STATUS", "NOTE")
+	for _, p := range plans {
+		fmt.Printf("%-10s %-20s %-16s %-16s %-8s %-12s %s\n",
+			p.Channel, p.Package, p.Current, p.Candidate, p.Type, p.Status, p.Note)
+		if len(p.Changes) > 0 && (o.Apply || !check) {
+			for _, c := range p.Changes {
+				if c.Delete {
+					fmt.Printf("  - %s\n", c.Rel)
+				} else {
+					fmt.Printf("  ~ %s\n", c.Rel)
+				}
+			}
+		}
+		if p.Companion != nil && (o.Apply || !check) {
+			fmt.Printf("  + %s: %s -> %s (companion)\n",
+				p.Companion.Package, p.Companion.Current, p.Companion.Candidate)
+			for _, c := range p.Companion.Changes {
+				if c.Delete {
+					fmt.Printf("    - %s/%s\n", p.Companion.Package, c.Rel)
+				} else {
+					fmt.Printf("    ~ %s/%s\n", p.Companion.Package, c.Rel)
+				}
+			}
+		}
+	}
+	if o.Apply {
+		for _, p := range plans {
+			if p.Applied {
+				state := "applied"
+				if p.Built {
+					state += ", built"
+				}
+				phase("%s/%s: %s -> %s (%s)", p.Channel, p.Package, p.Current, p.Candidate, state)
+			}
+		}
+	}
+	if o.Commit {
+		if p := firstApplied(plans); p != nil {
+			phase("Committed %s on %s", p.Commit, p.Branch)
+		}
+	}
+}
+
+func firstApplied(plans []*bump.Plan) *bump.Plan {
+	for _, p := range plans {
+		if p.Applied {
+			return p
+		}
+	}
+	return nil
+}

@@ -100,6 +100,68 @@ func preRelease(s string) bool {
 	return false
 }
 
+// IsPrerelease reports whether the version contains an alpha/beta/pre/rc
+// segment, which sorts before the plain release.
+func IsPrerelease(s string) bool {
+	for _, seg := range segments(s) {
+		if !seg.num && preRelease(seg.s) {
+			return true
+		}
+	}
+	return false
+}
+
+// HasSeriesPrefix reports whether v starts with the numeric/alphabetic
+// segments of series. "6.18.65" has the prefix "6.18"; "7.30" does not
+// match "7.3" because the second numeric segment differs.
+func HasSeriesPrefix(v, series string) bool {
+	vs, ss := segments(v), segments(series)
+	if len(ss) == 0 || len(vs) < len(ss) {
+		return false
+	}
+	for i := range ss {
+		if vs[i].num != ss[i].num {
+			return false
+		}
+		if ss[i].num {
+			if vs[i].n != ss[i].n {
+				return false
+			}
+		} else if vs[i].s != ss[i].s {
+			return false
+		}
+	}
+	return true
+}
+
+// Series returns the first two segments of a version (for example "6.18"
+// for "6.18.65", "7.4" for "7.4-rc3"). It is used to detect a series
+// change when a recipe bump must be reviewed manually.
+func Series(s string) string {
+	segs := segments(s)
+	var parts []string
+	for i := 0; i < len(segs) && i < 2; i++ {
+		if segs[i].num {
+			parts = append(parts, strconv.Itoa(segs[i].n))
+		} else {
+			parts = append(parts, segs[i].s)
+		}
+	}
+	return strings.Join(parts, ".")
+}
+
+// Major returns the first segment of a version ("6" for "6.18.65").
+func Major(s string) string {
+	segs := segments(s)
+	if len(segs) == 0 {
+		return ""
+	}
+	if segs[0].num {
+		return strconv.Itoa(segs[0].n)
+	}
+	return segs[0].s
+}
+
 func comparePkgver(a, b string) int {
 	as := segments(a)
 	bs := segments(b)
