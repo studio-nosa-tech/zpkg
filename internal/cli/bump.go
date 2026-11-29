@@ -23,7 +23,8 @@ Usage:
 Only recipes with update.conf participate in automatic detection. --check is
 read-only. --apply writes version/sources/checksums/build/revision changes
 only after validation; --build verifies the result and rolls back on failure.
---pr requires --build and --yes.
+--pr requires --build and --yes. It pushes the bump branch and opens a PR with
+gh when available; without gh it prints a GitHub compare URL instead.
 `
 
 func cmdBump(args []string) error {

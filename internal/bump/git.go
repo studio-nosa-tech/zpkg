@@ -91,30 +91,76 @@ func commitPlans(tree string, plans []*Plan, opts Options) error {
 	if !opts.PR {
 		return nil
 	}
-	gh, err := exec.LookPath("gh")
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "zpkg: gh is not installed; the branch was committed but not pushed")
-		fmt.Fprintln(os.Stderr, prInstructions(branch, applied, opts))
+	if _, err := gitOutput(tree, "push", "-u", "origin", branch); err != nil {
+		return fmt.Errorf("%w\npush it manually with:\n  git push -u origin %s", err, branch)
+	}
+	base := defaultBranch(tree)
+	if gh, err := exec.LookPath("gh"); err == nil {
+		body := prBody(applied, opts)
+		cmd := exec.Command(gh, "pr", "create", "--base", base, "--head", branch,
+			"--title", "bump "+prTitlePackages(applied), "--body", body)
+		cmd.Dir = tree
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			// The push succeeded, so a compare URL is still useful when gh
+			// cannot create the PR (auth, host detection, ...).
+			if u := compareURL(tree, base, branch); u != "" {
+				fmt.Fprintf(os.Stderr, "zpkg: gh pr create failed: %s\n", strings.TrimSpace(string(out)))
+				fmt.Fprintln(os.Stderr, "zpkg: open this URL to create the PR:")
+				fmt.Fprintln(os.Stderr, "  "+u)
+				for _, p := range applied {
+					p.PRURL = u
+				}
+				return nil
+			}
+			return fmt.Errorf("gh pr create: %s\nbranch %s was pushed; open the PR from the web UI",
+				strings.TrimSpace(string(out)), branch)
+		}
+		url := strings.TrimSpace(string(out))
+		for _, p := range applied {
+			p.PRURL = url
+		}
+		fmt.Fprintln(os.Stderr, "zpkg: opened "+url)
 		return nil
 	}
-	if _, err := gitOutput(tree, "push", "-u", "origin", branch); err != nil {
-		return err
+	// GitHub CLI is optional (ZIGNOS does not ship gh). The branch is already
+	// pushed, so point at the compare page that opens the PR form.
+	if u := compareURL(tree, base, branch); u != "" {
+		fmt.Fprintln(os.Stderr, "zpkg: gh is not installed; open this URL to create the PR:")
+		fmt.Fprintln(os.Stderr, "  "+u)
+		for _, p := range applied {
+			p.PRURL = u
+		}
+		return nil
 	}
-	body := prBody(applied, opts)
-	base := defaultBranch(tree)
-	cmd := exec.Command(gh, "pr", "create", "--base", base, "--head", branch,
-		"--title", "bump "+prTitlePackages(applied), "--body", body)
-	cmd.Dir = tree
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("gh pr create: %s", strings.TrimSpace(string(out)))
-	}
-	url := strings.TrimSpace(string(out))
-	for _, p := range applied {
-		p.PRURL = url
-	}
-	fmt.Fprintln(os.Stderr, "zpkg: opened "+url)
+	fmt.Fprintf(os.Stderr, "zpkg: gh is not installed; branch %s was pushed; open a PR from the repository web UI\n", branch)
 	return nil
+}
+
+// compareURL returns the GitHub compare page for base...branch, or "" when
+// origin is not a GitHub remote.
+func compareURL(tree, base, branch string) string {
+	out, err := gitOutput(tree, "remote", "get-url", "origin")
+	if err != nil {
+		return ""
+	}
+	remote := strings.TrimSpace(string(out))
+	var root string
+	switch {
+	case strings.HasPrefix(remote, "git@github.com:"):
+		root = "https://github.com/" + strings.TrimPrefix(remote, "git@github.com:")
+	case strings.HasPrefix(remote, "ssh://git@github.com/"):
+		root = "https://github.com/" + strings.TrimPrefix(remote, "ssh://git@github.com/")
+	case strings.HasPrefix(remote, "https://github.com/"):
+		root = remote
+	default:
+		return ""
+	}
+	root = strings.TrimSuffix(strings.TrimSuffix(root, ".git"), "/")
+	if !strings.Contains(root, "/") {
+		return ""
+	}
+	return fmt.Sprintf("%s/compare/%s...%s?expand=1", root, base, branch)
 }
 
 // withCompanions flattens plans so a kernel bump also covers linux-headers.
@@ -200,11 +246,6 @@ func prBody(plans []*Plan, opts Options) string {
 	}
 	b.WriteString("\nReview the source URL and build-script diff before merging.\n")
 	return b.String()
-}
-
-func prInstructions(branch string, plans []*Plan, opts Options) string {
-	return fmt.Sprintf("push it with:\n  git push -u origin %s\nor install gh and run:\n  gh pr create --base main --head %s --title %q --body-file <file>",
-		branch, branch, "bump "+prTitlePackages(plans))
 }
 
 func defaultBranch(tree string) string {

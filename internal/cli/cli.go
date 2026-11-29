@@ -10,7 +10,7 @@ import (
 )
 
 // Version is the zpkg release version shipped by this source tree.
-const Version = "0.6.0"
+const Version = "0.6.1"
 
 const usage = `zpkg - ZIGNOS package manager (v` + Version + `)
 

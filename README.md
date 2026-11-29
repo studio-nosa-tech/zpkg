@@ -171,7 +171,9 @@ zpkg bump mesa --channel testing --apply --build --pr --yes
   ダウングレードは既定で拒否(`--allow-downgrade`)、同一バージョンは
   `--accept-retag` を付けたときだけ checksums を再計算する。
 - `--build` は書き換え後のレシピを実際にビルドし、失敗したらロールバックする。
-  `--pr` は `--build` と `--yes` を要求し、PR を開くだけで自動マージはしない。
+  `--pr` は `--build` と `--yes` を要求し、ブランチを push したうえで gh が
+  あれば PR を作成、無ければ compare URL を表示する。gh は `github-cli`
+  レシピで導入できる。自動マージはしない。
 - `SERIES` を外れた候補は拒否する(`--allow-series-change` で明示許可)。
 - ビルドスクリプト内の旧バージョン文字列は既定で書き換える。書き換えられない
   ハードコード (`$ZPKG_SRC/foo-1.2` など) を検出したらエラーにする。
