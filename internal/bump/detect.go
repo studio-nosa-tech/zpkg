@@ -187,25 +187,28 @@ func (d *Detector) detectGitHub(ctx context.Context, m Metadata, oldVersion, nam
 			break
 		}
 	}
-	// Repositories without GitHub releases still have tags.
-	if len(list) == 0 {
-		for page := 1; page <= 5; page++ {
-			var tags []githubTag
-			u := fmt.Sprintf("%s/repos/%s/tags?per_page=100&page=%d", base, repo, page)
-			if err := d.HTTP.getJSON(ctx, u, accept, &tags); err != nil {
+	// Tags are merged with releases rather than used only as a fallback:
+	// some projects keep old GitHub Releases while publishing newer tags.
+	// A tag fetch failure is fatal only when there is no release candidate.
+	for page := 1; page <= 5; page++ {
+		var tags []githubTag
+		u := fmt.Sprintf("%s/repos/%s/tags?per_page=100&page=%d", base, repo, page)
+		if err := d.HTTP.getJSON(ctx, u, accept, &tags); err != nil {
+			if len(list) == 0 {
 				return nil, err
 			}
-			if len(tags) == 0 {
-				break
+			break
+		}
+		if len(tags) == 0 {
+			break
+		}
+		for _, tag := range tags {
+			if v, ok := captureVersion(re, tag.Name); ok {
+				list = append(list, candidateVersion{version: v, tag: tag.Name})
 			}
-			for _, tag := range tags {
-				if v, ok := captureVersion(re, tag.Name); ok {
-					list = append(list, candidateVersion{version: v, tag: tag.Name})
-				}
-			}
-			if len(tags) < 100 {
-				break
-			}
+		}
+		if len(tags) < 100 {
+			break
 		}
 	}
 	c, err := selectCandidate(list, m, oldVersion)

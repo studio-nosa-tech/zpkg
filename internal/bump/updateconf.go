@@ -1,6 +1,8 @@
 // Package bump updates recipe versions from explicit versions or upstream
-// release metadata. Detection is opt-in through a per-recipe update.conf;
-// applying a change is separated from detection and must be validated.
+// release metadata. A recipe can describe its upstream in update.conf; when
+// that file is absent, a versioned single-source recipe is inferred from its
+// version and sources. Applying a change is separated from detection and
+// must be validated.
 package bump
 
 import (
@@ -41,6 +43,8 @@ type Metadata struct {
 	Archive         string
 	Path            string
 	Present         bool
+	Inferred        bool   // derived from version/sources, not update.conf
+	CurrentTag      string // tag the current source came from (inferred github only)
 }
 
 // ReadMetadata reads dir/update.conf. A missing file is a valid manual

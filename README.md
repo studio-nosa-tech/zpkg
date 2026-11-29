@@ -66,7 +66,7 @@ Total: 2 packages (1 target, 1 dependency)
 | `use [flag\|-flag]...` / `use --package <pkg> ...` | USE フラグの表示・編集(グローバル / package.use) |
 | `mkindex [--key <private>] [--generation N] [--expires ...] [dir]` | binpkg リポジトリ用 `index.json` を生成。`--key` で署名し `keys/<keyid>.pub` も出力 |
 | `sync [--from <src>] [--dest <dir>] [--git] [--branch <name>] [-n] [--allow-unsigned]` | レシピツリー全体を stage3/レシピ tarball・ディレクトリ・URL・git リポジトリから置換。署名付き `recipes.manifest` を検証 |
-| `bump --check [pkg...]` / `bump <pkg> [ver] --apply` | 上流の新バージョンを検出し、`version` / `sources` / `checksums` / `build` / `revision` を更新。`update.conf` があるレシピだけが検出対象(下記) |
+| `bump --check [pkg...]` / `bump <pkg> [ver] --apply` | 上流の新バージョンを検出し、`version` / `sources` / `checksums` / `build` / `revision` を更新。`update.conf` が無いレシピも `version` と `sources` から検出方法を自動推論する(下記) |
 | `overlay add <name> [url] [--branch B] [--priority N] [--allow-unsigned] [--no-sync]` | 追加のレシピリポジトリを登録して同期。`zignos-menu` は URL 組み込み |
 | `overlay list` / `sync [name]` / `remove <name> [--keep-tree]` | オーバーレイの一覧・更新・削除 |
 | `key generate --private <path> [--public <path>]` | Ed25519 署名鍵ペアを生成(秘密鍵 0600) |
@@ -139,9 +139,17 @@ stable として引き続き受理する。
 ## レシピのバージョン更新 (zpkg bump)
 
 `version` / `sources` / `checksums` を上流リリースごとに手で書き換える代わりに、
-`zpkg bump` が上流を検出して差分を作る。検出は**オプトイン**で、レシピ
-ディレクトリに `update.conf` を置いたものだけが対象になる。置いていない
-レシピは従来どおり手動更新で、`--check` では `manual` と表示される。
+`zpkg bump` が上流を検出して差分を作る。検出方法は `update.conf` があれば
+それを使い、無ければレシピの `version` と単一の `sources` から自動推論する。
+GitHub の archive / release URL と、版を含むファイル名の一覧 URL に対応する。
+
+全チャンネルの全レシピが `--check` の対象になる。上流の形が特殊で推論できない
+レシピ(メタパッケージ、複数ソース、コミット固定、独自形式のタグなど)だけが
+`manual` と表示され、`update.conf` を足せば自動検出に参加できる。`update.conf`
+は推論を上書きするためのもので、`TYPE=manual` は明示的な除外になる。
+
+これにより、レシピを追加する人も保守する人も同じ手順で更新候補を確認できる、
+**誰でも開発に協力できるわかりやすい仕組み**になっている。
 
 ```sh
 # 検出だけ(読み取り専用)。--json は CI 向け、--exit-code は更新ありで終了コード 2
@@ -191,7 +199,7 @@ zpkg bump mesa --channel testing --apply --build --pr --yes
 
 | TYPE | 必須 | 主なキー |
 |---|---|---|
-| `github` | `REPO`, `TAG_REGEX` | Releases API → タグの順に検出。`PRERELEASE=1` で rc も候補に |
+| `github` | `REPO`, `TAG_REGEX` | Releases API とタグを統合して検出。`PRERELEASE=1` で rc も候補に |
 | `kernel` | `SERIES` | kernel.org の `releases.json`。`SERIES=mainline` は mainline、`6.18` などはその系列。`COMPANION=linux-headers` で同伴レシピも同じ版に更新 |
 | `url` | `URL`, `REGEX` | 一覧ページを正規表現で走査。`REGEX` のキャプチャ 1 つを版として使う |
 | `self` | `ARCHIVE` | 自前アーカイブ。`--source` と明示バージョンが必要 |
@@ -729,8 +737,9 @@ binpkg のバイト一致は保証せず、hash が異なる場合は注記す�
 - オーバーレイ: `zpkg overlay add/list/sync/remove`。git / tarball / ディレクトリ
   から取得し、公式ツリーより先に検索する。`overlay.conf` のカテゴリと
   チャンネル、優先度、署名検証とロールバック対策、来歴への記録に対応
-- バージョン更新: `zpkg bump`。`update.conf`(github / kernel / url / self)で
-  上流を検出し、`--check` は読み取り専用、`--apply` は新しいソースの取得と
+- バージョン更新: `zpkg bump`。`update.conf`(github / kernel / url / self)を
+  優先し、無いレシピは version/sources から github / url を自動推論する。
+  `--check` は読み取り専用、`--apply` は新しいソースの取得と
   レシピ検証後に version/sources/checksums/build/revision を更新する。
   `--build` の失敗時は全ファイルをロールバックし、`--commit` / `--pr` は
   レビュー用ブランチを作る
@@ -751,8 +760,10 @@ binpkg のバイト一致は保証せず、hash が異なる場合は注記す�
   解釈される
 - 公式 ZIGNOS MENU は未署名。公式名の `overlay add zignos-menu` は
   `ALLOW_UNSIGNED=1` を記録して受け入れる(署名が付き次第そちらを検証する)
-- `bump` の自動検出は `update.conf` のあるレシピだけ。上流の署名検証は行わず、
-  取得したソースの SHA-256 を記録する。依存関係の変化は検出しない
+- `bump` の自動検出は全レシピを対象にする。`update.conf` が無ければ
+  version/sources から推論し、推論できないレシピは `manual` になる。
+  上流の署名検証は行わず、取得したソースの SHA-256 を記録する。
+  依存関係の変化は検出しない
 - オーバーレイを削除したパッケージは installed-only として残るが、レシピが
   戻るまで再ビルドできない
 - 公開 binpkg リポジトリの運用・鍵配布は未整備(署名の仕組みと `keys/` 出力は実装済み)

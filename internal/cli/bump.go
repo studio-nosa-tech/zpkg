@@ -20,11 +20,14 @@ Usage:
             [--keep-revision] [--no-build-rewrite] [--commit] [--pr] [--yes]
             [--stable V] [--testing V] [--unstable V] [--cache DIR] [--json]
 
-Only recipes with update.conf participate in automatic detection. --check is
-read-only. --apply writes version/sources/checksums/build/revision changes
-only after validation; --build verifies the result and rolls back on failure.
---pr requires --build and --yes. It pushes the bump branch and opens a PR with
-gh when available; without gh it prints a GitHub compare URL instead.
+Automatic detection uses update.conf when present. Without it, a recipe with
+one versioned source is inferred as github (archive/release URLs) or url
+(a versioned filename on a listing page); other recipes are reported manual
+and can opt in with update.conf. --check is read-only. --apply writes
+version/sources/checksums/build/revision changes only after validation;
+--build verifies the result and rolls back on failure. --pr requires --build
+and --yes. It pushes the bump branch and opens a PR with gh when available;
+without gh it prints a GitHub compare URL instead.
 `
 
 func cmdBump(args []string) error {
@@ -97,14 +100,15 @@ func cmdBump(args []string) error {
 		case strings.HasPrefix(a, "-"):
 			return fmt.Errorf("unknown option %q", a)
 		default:
-			if len(packages) == 0 {
-				packages = append(packages, a)
-			} else if version == "" {
-				version = a
-			} else {
-				return fmt.Errorf("unexpected argument %q", a)
-			}
+			packages = append(packages, a)
 		}
+	}
+	if !check && len(packages) > 1 {
+		if len(packages) > 2 {
+			return fmt.Errorf("unexpected argument %q", packages[2])
+		}
+		version = packages[1]
+		packages = packages[:1]
 	}
 	o.Packages = packages
 	o.Version = version
@@ -190,6 +194,7 @@ type bumpJSONEntry struct {
 	Type      string         `json:"type"`
 	Status    string         `json:"status"`
 	Note      string         `json:"note,omitempty"`
+	Inferred  bool           `json:"inferred,omitempty"`
 	Sources   []string       `json:"sources,omitempty"`
 	Changes   []string       `json:"changes,omitempty"`
 	Applied   bool           `json:"applied,omitempty"`
@@ -210,7 +215,8 @@ func printBumpPlans(plans []*bump.Plan, o bump.Options, check bool) {
 			e := bumpJSONEntry{
 				Channel: p.Channel, Package: p.Package, Slot: p.Slot,
 				Current: p.Current, Candidate: p.Candidate, Type: string(p.Type),
-				Status: string(p.Status), Note: p.Note, Sources: p.NewSources,
+				Status: string(p.Status), Note: p.Note, Inferred: p.Metadata.Inferred,
+				Sources: p.NewSources,
 				Applied: p.Applied, Built: p.Built, Commit: p.Commit, Branch: p.Branch, PRURL: p.PRURL,
 			}
 			for _, c := range p.Changes {

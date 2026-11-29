@@ -23,6 +23,7 @@ const (
 	StatusManual    Status = "manual"
 	StatusNoUpdate  Status = "no-update"
 	StatusDowngrade Status = "downgrade"
+	StatusError     Status = "error"
 )
 
 // Options controls a bump invocation.
@@ -295,13 +296,10 @@ func scanPackages(repos []string) ([]string, error) {
 	}
 	keys := map[string]bool{}
 	for _, r := range rs {
-		m, err := ReadMetadata(r.Dir)
-		if err != nil {
-			return nil, err
-		}
-		if m.Present {
-			keys[r.Key()] = true
-		}
+		// Every recipe is considered. planOne uses update.conf when present
+		// and otherwise infers a detector from version/sources; recipes that
+		// cannot be inferred are reported as manual.
+		keys[r.Key()] = true
 	}
 	var out []string
 	for k := range keys {
@@ -327,9 +325,17 @@ func planOne(ctx context.Context, tree, ch string, repos []string, pkg string, o
 	if err != nil {
 		return nil, err
 	}
+	if !m.Present {
+		if inferred, ok := InferMetadata(r); ok {
+			m = inferred
+		}
+	}
 	p := &Plan{
 		Tree: tree, Channel: ch, Package: r.Name, Slot: r.Slot, Dir: r.Dir,
 		Current: r.Version, Type: m.Type, Metadata: m, Recipe: r,
+	}
+	if m.Inferred {
+		p.Note = "inferred from version and sources"
 	}
 	explicit := opts.Version
 	if opts.Versions != nil {
@@ -342,14 +348,18 @@ func planOne(ctx context.Context, tree, ch string, repos []string, pkg string, o
 	case explicit != "":
 		cand = &Candidate{Version: explicit}
 		if len(m.SourceTemplates) > 0 {
+			tag := ""
+			if m.CurrentTag != "" {
+				tag = strings.Replace(m.CurrentTag, r.Version, explicit, 1)
+			}
 			cand.Source = make([]string, len(m.SourceTemplates))
 			for i, tmpl := range m.SourceTemplates {
-				cand.Source[i] = expandTemplate(tmpl, m, explicit, "", r.Name)
+				cand.Source[i] = expandTemplate(tmpl, m, explicit, tag, r.Name)
 			}
 		}
-	case !m.Present || m.Type == TypeManual:
+	case m.Type == TypeManual:
 		p.Status = StatusManual
-		p.Note = "no upstream metadata"
+		p.Note = "no inferable upstream; add update.conf"
 		if m.Present {
 			p.Note = "TYPE=manual"
 		}
@@ -371,6 +381,14 @@ func planOne(ctx context.Context, tree, ch string, repos []string, pkg string, o
 			return p, nil
 		}
 		if err != nil {
+			// A full --check scans every recipe, including upstreams that
+			// are temporarily unreachable. Report those in the plan and
+			// keep going; an explicit package or --apply still fails.
+			if !opts.Apply && len(opts.Packages) == 0 {
+				p.Status = StatusError
+				p.Note = err.Error()
+				return p, nil
+			}
 			return nil, fmt.Errorf("%s/%s: %w", ch, r.Key(), err)
 		}
 		cand = c

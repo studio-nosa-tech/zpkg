@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -137,5 +138,25 @@ func TestDetectRespectsSeriesAndPrerelease(t *testing.T) {
 	c, err = selectCandidate([]candidateVersion{{version: "6.18.67-rc1"}}, m, "6.18.65")
 	if err != nil || c.Version != "6.18.67-rc1" {
 		t.Fatalf("prerelease candidate = %+v, %v", c, err)
+	}
+}
+
+func TestDetectGitHubTagsBeatStaleReleases(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/tags") {
+			fmt.Fprint(w, `[{"name":"v1.7.0"},{"name":"v1.6.0"}]`)
+			return
+		}
+		fmt.Fprint(w, `[{"tag_name":"v1.2.0","draft":false,"prerelease":false}]`)
+	}))
+	defer srv.Close()
+	d := NewDetector(t.TempDir())
+	m := Metadata{Type: TypeGitHub, Repo: "owner/repo", TagRegex: `^v([0-9.]+)$`, URL: srv.URL, Path: "update.conf"}
+	c, err := d.Detect(context.Background(), m, "1.6.0", "foo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Version != "1.7.0" {
+		t.Fatalf("candidate = %+v", c)
 	}
 }
