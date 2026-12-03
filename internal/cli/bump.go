@@ -13,9 +13,11 @@ import (
 const bumpUsage = `zpkg bump — update recipe versions from explicit versions or upstream metadata
 
 Usage:
-  zpkg bump --check [pkg...] [--tree DIR] [--channel CH|--all-channels] [--json]
+  zpkg bump --check [pkg [version]] [--tree DIR] [--channel CH|--all-channels]
+            [--json] [--check-deps]
   zpkg bump <pkg> [version] [--tree DIR] [--channel CH|--all-channels]
             [--apply] [--source URL|PATH] [--build] [--no-sandbox]
+            [--ignore-requirements]
             [--allow-downgrade] [--accept-retag] [--allow-series-change]
             [--keep-revision] [--no-build-rewrite] [--commit] [--pr] [--yes]
             [--stable V] [--testing V] [--unstable V] [--cache DIR] [--json]
@@ -28,6 +30,12 @@ version/sources/checksums/build/revision changes only after validation;
 --build verifies the result and rolls back on failure. --pr requires --build
 and --yes. It pushes the bump branch and opens a PR with gh when available;
 without gh it prints a GitHub compare URL instead.
+
+--apply checks the new source's configure.ac/CMakeLists.txt/meson.build for
+minimum dependency versions and refuses to apply when a declared dependency
+in the recipe tree is too old (--ignore-requirements overrides this).
+--check-deps performs the same inspection for an explicit package without
+writing; --check --all-channels stays fast and does not download sources.
 `
 
 func cmdBump(args []string) error {
@@ -44,6 +52,10 @@ func cmdBump(args []string) error {
 			return nil
 		case a == "--check":
 			check = true
+		case a == "--check-deps":
+			o.CheckDeps = true
+		case a == "--ignore-requirements":
+			o.IgnoreRequirements = true
 		case a == "--apply":
 			o.Apply = true
 		case a == "--all-channels":
@@ -109,6 +121,14 @@ func cmdBump(args []string) error {
 		}
 		version = packages[1]
 		packages = packages[:1]
+	} else if check && o.CheckDeps && len(packages) > 1 {
+		// --check-deps also accepts an explicit version, which is useful for
+		// TYPE=manual recipes that have no automatic candidate.
+		if len(packages) > 2 {
+			return fmt.Errorf("unexpected argument %q", packages[2])
+		}
+		version = packages[1]
+		packages = packages[:1]
 	}
 	o.Packages = packages
 	o.Version = version
@@ -123,6 +143,20 @@ func cmdBump(args []string) error {
 	}
 	if o.Apply && len(packages) == 0 {
 		return fmt.Errorf("bump --apply needs a package name")
+	}
+	if o.CheckDeps {
+		if !check {
+			return fmt.Errorf("--check-deps needs --check")
+		}
+		if len(packages) == 0 {
+			return fmt.Errorf("--check-deps needs an explicit package")
+		}
+		if o.All {
+			return fmt.Errorf("--check-deps downloads sources; use one channel or --check --all-channels without it")
+		}
+	}
+	if o.IgnoreRequirements && !o.Apply {
+		return fmt.Errorf("--ignore-requirements needs --apply")
 	}
 	if !check && !o.Apply && len(packages) == 0 {
 		return fmt.Errorf("usage: zpkg bump --check [pkg...] or zpkg bump <pkg> [version] --apply")
@@ -144,7 +178,7 @@ func cmdBump(args []string) error {
 	printBumpPlans(plans, o, check)
 	if check && exitCode {
 		for _, p := range plans {
-			if p.Status == bump.StatusUpdate {
+			if p.Status == bump.StatusUpdate || p.Status == bump.StatusBlocked {
 				os.Exit(2)
 			}
 		}
@@ -203,6 +237,10 @@ type bumpJSONEntry struct {
 	Branch    string         `json:"branch,omitempty"`
 	PRURL     string         `json:"pr_url,omitempty"`
 	Companion *bumpJSONEntry `json:"companion,omitempty"`
+
+	RequirementsChecked bool               `json:"requirements_checked"`
+	Requirements        []bump.Requirement `json:"requirements,omitempty"`
+	RequirementWarnings []string           `json:"requirement_warnings,omitempty"`
 }
 
 func printBumpPlans(plans []*bump.Plan, o bump.Options, check bool) {
@@ -218,6 +256,9 @@ func printBumpPlans(plans []*bump.Plan, o bump.Options, check bool) {
 				Status: string(p.Status), Note: p.Note, Inferred: p.Metadata.Inferred,
 				Sources: p.NewSources,
 				Applied: p.Applied, Built: p.Built, Commit: p.Commit, Branch: p.Branch, PRURL: p.PRURL,
+				RequirementsChecked: p.RequirementsChecked,
+				Requirements:        p.Requirements,
+				RequirementWarnings: p.RequirementWarnings,
 			}
 			for _, c := range p.Changes {
 				if c.Delete {
@@ -232,6 +273,9 @@ func printBumpPlans(plans []*bump.Plan, o bump.Options, check bool) {
 					Channel: c.Channel, Package: c.Package, Slot: c.Slot,
 					Current: c.Current, Candidate: c.Candidate, Type: string(c.Type),
 					Status: string(c.Status), Applied: c.Applied, Built: c.Built,
+					RequirementsChecked: c.RequirementsChecked,
+					Requirements:        c.Requirements,
+					RequirementWarnings: c.RequirementWarnings,
 				}
 				for _, ch := range c.Changes {
 					if ch.Delete {
@@ -257,6 +301,24 @@ func printBumpPlans(plans []*bump.Plan, o bump.Options, check bool) {
 	for _, p := range plans {
 		fmt.Printf("%-10s %-20s %-16s %-16s %-8s %-12s %s\n",
 			p.Channel, p.Package, p.Current, p.Candidate, p.Type, p.Status, p.Note)
+		for _, r := range p.Requirements {
+			if !r.Mapped || !r.Declared {
+				continue
+			}
+			state := "ok"
+			if !r.Satisfied {
+				state = "blocked"
+			}
+			avail := r.Available
+			if avail == "" {
+				avail = "not in tree"
+			}
+			fmt.Printf("  requires %s %s %s (tree: %s) [%s]\n",
+				r.Package, r.Op, r.Version, avail, state)
+		}
+		for _, w := range p.RequirementWarnings {
+			fmt.Printf("  warning: %s\n", w)
+		}
 		if len(p.Changes) > 0 && (o.Apply || !check) {
 			for _, c := range p.Changes {
 				if c.Delete {

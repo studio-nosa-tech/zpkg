@@ -40,6 +40,17 @@ func cacheName(u *url.URL) (string, error) {
 	return name, nil
 }
 
+// CacheName returns the file name Fetch and FetchFresh use for rawurl.
+// Callers that keep several sources in one cache directory use it to detect
+// duplicate names before one download overwrites another.
+func CacheName(rawurl string) (string, error) {
+	u, err := url.Parse(rawurl)
+	if err != nil {
+		return "", fmt.Errorf("bad source URL %q: %w", rawurl, err)
+	}
+	return cacheName(u)
+}
+
 // Fetch returns the cached file path for a source URL, downloading it on
 // first use. A URL fragment overrides the cache file name — GitHub tag
 // archives have useless basenames like "0.64.1.tar.gz", so recipes write

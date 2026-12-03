@@ -3,6 +3,7 @@ package bump
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,12 +36,14 @@ func preparePlan(ctx context.Context, p *Plan, opts Options) error {
 		}
 	}
 	var parentSums []string
+	var parentFetched []fetchedSource
 	if len(p.Recipe.Sources) > 0 {
-		sums, err := checksumSources(ctx, p, opts)
+		sums, fetched, err := checksumSources(ctx, p, opts)
 		if err != nil {
 			return err
 		}
 		parentSums = sums
+		parentFetched = fetched
 		if err := addChecksumChange(p, sums); err != nil {
 			return err
 		}
@@ -48,15 +51,29 @@ func preparePlan(ctx context.Context, p *Plan, opts Options) error {
 	if p.Companion != nil {
 		// The companion shares the parent's source list and digests.
 		if parentSums == nil {
-			var err error
-			parentSums, err = checksumSources(ctx, p, opts)
+			sums, fetched, err := checksumSources(ctx, p, opts)
 			if err != nil {
 				return err
 			}
+			parentSums = sums
+			parentFetched = fetched
 		}
 		if err := addChecksumChange(p.Companion, parentSums); err != nil {
 			return err
 		}
+	}
+	if !opts.IgnoreRequirements {
+		archives := archivePaths(parentFetched)
+		if err := checkPlanRequirements(p, archives); err != nil {
+			return err
+		}
+		if p.Companion != nil {
+			if err := checkPlanRequirements(p.Companion, archives); err != nil {
+				return err
+			}
+		}
+	} else {
+		p.Note = "requirements ignored"
 	}
 	return validatePlanTree(p)
 }
@@ -88,7 +105,26 @@ func cacheDir(opts Options) string {
 	return filepath.Join(os.TempDir(), "zpkg-bump-cache")
 }
 
-func checksumSources(ctx context.Context, p *Plan, opts Options) ([]string, error) {
+type fetchedSource struct {
+	URL  string
+	Name string // cache file name (URL basename or fragment)
+	Path string
+	Sum  string
+}
+
+func checksumSources(ctx context.Context, p *Plan, opts Options) ([]string, []fetchedSource, error) {
+	fetched, err := fetchSources(ctx, p, opts)
+	if err != nil {
+		return nil, nil, err
+	}
+	sums := make([]string, len(fetched))
+	for i := range fetched {
+		sums[i] = fetched[i].Sum
+	}
+	return sums, fetched, nil
+}
+
+func fetchSources(ctx context.Context, p *Plan, opts Options) ([]fetchedSource, error) {
 	urls := p.NewSources
 	if len(urls) == 0 {
 		text := ""
@@ -111,8 +147,23 @@ func checksumSources(ctx context.Context, p *Plan, opts Options) ([]string, erro
 	cache := cacheDir(opts)
 	srcDir := filepath.Join(cache, "sources")
 	fetcher := newHTTPFetcher(cache)
-	sums := make([]string, len(urls))
-	for i, u := range urls {
+	out := make([]fetchedSource, 0, len(urls))
+	byName := map[string]int{}
+	for _, u := range urls {
+		name, err := source.CacheName(u)
+		if err != nil {
+			return nil, err
+		}
+		// Two sources with the same cache name would overwrite each other.
+		// Preserve the earlier file before the new download replaces it.
+		if j, ok := byName[name]; ok {
+			old := filepath.Join(srcDir, name)
+			copyPath, err := copyCachedFile(old, srcDir, name)
+			if err != nil {
+				return nil, err
+			}
+			out[j].Path = copyPath
+		}
 		path, err := source.FetchFreshWithClient(u, srcDir, fetcher.client)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", u, err)
@@ -121,10 +172,44 @@ func checksumSources(ctx context.Context, p *Plan, opts Options) ([]string, erro
 		if err != nil {
 			return nil, err
 		}
-		sums[i] = sum
+		byName[name] = len(out)
+		out = append(out, fetchedSource{URL: u, Name: name, Path: path, Sum: sum})
 	}
 	_ = ctx
-	return sums, nil
+	return out, nil
+}
+
+func copyCachedFile(src, dir, name string) (string, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	safe := strings.NewReplacer("/", "_", "\\", "_").Replace(name)
+	tmp, err := os.CreateTemp(dir, "."+safe+".copy-*")
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.Copy(tmp, in); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmp.Name())
+		return "", err
+	}
+	return tmp.Name(), nil
+}
+
+func archivePaths(fetched []fetchedSource) []string {
+	var out []string
+	for _, f := range fetched {
+		if source.IsArchive(f.Name) {
+			out = append(out, f.Path)
+		}
+	}
+	return out
 }
 
 func addChecksumChange(p *Plan, sums []string) error {

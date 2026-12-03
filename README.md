@@ -190,6 +190,36 @@ zpkg bump mesa --channel testing --apply --build --pr --yes
 `revision` は上流バージョンが変わった時点で削除する(チャンネル固有の
 リビジョンは新しい版には引き継がない)。保持する場合は `--keep-revision`。
 
+### 依存の最低バージョン検査
+
+`--apply` は新しいソースの `configure.ac` / `CMakeLists.txt` / `meson.build`
+から最低依存バージョンを抽出し、`depends` / `makedepends` に宣言されている
+依存が recipe tree の版で満たせるか確認する。満たせない場合はレシピを書かずに
+停止する。ビルド時の「configure で初めて落ちる」を防ぐためのゲート。
+
+```sh
+zpkg bump libxslt 1.1.45 --channel testing --apply
+# libxslt: upstream requires libxml2 >= 2.15.1 (configure.ac:407; tree: 2.13.9)
+# ...; update the dependencies first or use --ignore-requirements
+
+# 明示的に上書きする
+zpkg bump libxslt 1.1.45 --channel testing --apply --ignore-requirements
+```
+
+明示パッケージなら、書き込みなしで同じ検査ができる。
+
+```sh
+zpkg bump --check --check-deps libxslt 1.1.45 --channel testing
+```
+
+- モジュール名→レシピ名は recipe tree 直下の `pkgconfig.map` と zpkg の
+  組み込み表で解決する。未対応モジュールは警告で、ブロックしない。
+- そのレシピの `depends` / `makedepends` に実際に宣言されている依存だけを
+  ブロック対象にする。条件付き依存や無効化した機能の誤検知を避けるため。
+- 全件の `--check --all-channels` はソースを取得しない(軽いまま)。
+  深い検査は `--apply` と明示パッケージの `--check-deps` だけ。
+- 現時点では最低バージョンのみ。soname / ABI 変更の検出は未対応。
+
 ### update.conf
 
 `TYPE` ごとに使うキーが異なる。値は `KEY=VALUE`、`#` で始まる行はコメント。

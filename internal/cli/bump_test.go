@@ -100,3 +100,17 @@ func TestBumpCLIRejectsCommitWithoutApply(t *testing.T) {
 		t.Fatal("--commit without --apply was accepted")
 	}
 }
+
+func TestBumpCLIRequirementFlagsValidation(t *testing.T) {
+	cases := [][]string{
+		{"--check-deps"},
+		{"--check", "--check-deps"},
+		{"--check", "--check-deps", "foo", "--all-channels"},
+		{"--ignore-requirements"},
+	}
+	for _, args := range cases {
+		if err := cmdBump(args); err == nil {
+			t.Errorf("%v was accepted", args)
+		}
+	}
+}

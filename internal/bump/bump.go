@@ -20,6 +20,7 @@ type Status string
 
 const (
 	StatusUpdate    Status = "update"
+	StatusBlocked   Status = "blocked"
 	StatusManual    Status = "manual"
 	StatusNoUpdate  Status = "no-update"
 	StatusDowngrade Status = "downgrade"
@@ -48,6 +49,12 @@ type Options struct {
 	KeepRevision      bool
 	NoBuildRewrite    bool
 
+	// CheckDeps inspects the new source archive even for --check. Only
+	// explicit packages are supported because it downloads each source.
+	CheckDeps bool
+	// IgnoreRequirements skips the upstream minimum-version gate on --apply.
+	IgnoreRequirements bool
+
 	Commit bool
 	PR     bool
 	Yes    bool
@@ -75,6 +82,10 @@ type Plan struct {
 	ArchivePath string
 	OldArchives []string
 	ArchiveData []byte
+
+	Requirements        []Requirement
+	RequirementsChecked bool
+	RequirementWarnings []string
 
 	Applied bool
 	Built   bool
@@ -129,6 +140,16 @@ func Run(ctx context.Context, opts Options) ([]*Plan, error) {
 				return nil, err
 			}
 			plans = append(plans, p)
+		}
+	}
+	if opts.CheckDeps && !opts.Apply {
+		for _, p := range plans {
+			if p.Status != StatusUpdate {
+				continue
+			}
+			if err := checkPlanSources(ctx, p, opts); err != nil {
+				p.RequirementWarnings = append(p.RequirementWarnings, err.Error())
+			}
 		}
 	}
 	if opts.Apply {
