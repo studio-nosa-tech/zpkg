@@ -5,6 +5,12 @@ ZIGNOS のソースベースパッケージマネージャ(Go 単一バイナリ
 再現可能ビルドまで実装した **v0.2.0**。
 設計の詳細は zignos リポジトリの `docs/design-pkg.md` を参照。
 
+## コミュニティ
+
+質問は [Discord](https://discord.gg/YSVZM5jH75) または
+[ZIGNOS フォーラム](https://github.com/studio-nosa-tech/zignos/discussions)、
+不具合は [Issue](https://github.com/studio-nosa-tech/zpkg/issues) へ。
+
 ## ビルドとテスト
 
 ```sh
