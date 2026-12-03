@@ -645,6 +645,8 @@ binpkg のバイト一致は保証せず、hash が異なる場合は注記す�
 ├── checksums     # 1 行 1 sha256。sources と同数・同順
 ├── depends       # 実行時依存(1 行 1 個、flag?pkg 可)
 ├── makedepends   # ビルド時のみの依存(flag?pkg 可)
+├── postdepends   # ビルド順に入れない実行時依存(PDEPEND 相当)
+├── rebuild_after # plan 内で入ったら全インストール後に再ビルドするトリガ
 ├── revision      # -rN。内容を変えたら上げる
 ├── slot          # 共存スロット(既定 0)
 ├── iuse          # 理解する USE フラグ
@@ -685,6 +687,26 @@ binpkg のバイト一致は保証せず、hash が異なる場合は注記す�
 - `sources` の URL に `#ファイル名` を付けるとキャッシュ名を指定できる
 - `.patch` / `.diff` は展開されず `$ZPKG_SRC` に置かれる
 - 空白を含むパスもマニフェストに記録できる(Go 文字列クォート形式)
+
+### 二段ビルド (postdepends / rebuild_after)
+
+相互にビルド依存する組み合わせ(例: elogind と polkit)では、片方を通常の
+`makedepends` にすると SAT のビルド順が循環します。`postdepends` は
+**選択上は必要だがビルド順の辺にはしない**依存(PDEPEND 相当)、
+`rebuild_after` は **同じ plan 内でそのパッケージが入ったら、全インストール後に
+owner を再ビルドする**トリガです。
+
+- 1 回目はトリガ無しでビルドし、2 回目を最終成果物とする
+- 1 回目の binpkg は保存しない。最終ビルドだけを pack する
+- `post_install` は 1 回目と 2 回目の両方で実行される。フックは冪等にする
+- トリガは同じ plan 内のパッケージだけを対象にする
+- `rebuild_after` は実行時機能の検出用。ヘッダ/ABI を変える再ビルドには使えない
+  (依存パッケージのビルド順は変えないため)
+- `zpkg build`(インストールしない)は二段ビルドしない。`--repro-check` も対象外
+- 2 回目のビルドが失敗しても 1 回目のインストールは残る。再実行で回復する
+
+elogind は `rebuild_after=polkit` だけを使い、`postdepends` は使わない。
+polkit は Plasma 側が引くため、stage3/base に polkit を強制しない。
 
 ## 依存アトムと解決
 

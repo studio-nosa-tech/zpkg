@@ -288,6 +288,8 @@ func installedClosure(recs []*pkgdb.Rec, targets []string) map[string]bool {
 			continue
 		}
 		rawDeps := append(append([]string{}, rec.Meta.Depends...), rec.Meta.BuildDeps...)
+		rawDeps = append(rawDeps, rec.Meta.PostDepends...)
+		rawDeps = append(rawDeps, rec.Meta.RebuildAfter...)
 		for _, raw := range rawDeps {
 			a, err := depspec.Parse(raw)
 			if err != nil {
@@ -379,6 +381,12 @@ func updatedDeps(entries []Entry, cfg config.Config) map[string]map[string]bool 
 			names[name] = true
 		}
 		for name := range activeDeps(e.Recipe.MakeDepends, use) {
+			names[name] = true
+		}
+		for name := range activeDeps(e.Recipe.PostDepends, use) {
+			names[name] = true
+		}
+		for name := range activeDeps(e.Recipe.RebuildAfter, use) {
 			names[name] = true
 		}
 		out[pkgdb.SlotKey(e.Name, e.Slot)] = names
@@ -614,7 +622,10 @@ func dependsOn(rec *pkgdb.Rec, target string, provides map[string]bool, newDeps 
 	if rec.Meta == nil {
 		return false
 	}
-	for _, raw := range append(append([]string{}, rec.Meta.Depends...), rec.Meta.BuildDeps...) {
+	rawDeps := append(append([]string{}, rec.Meta.Depends...), rec.Meta.BuildDeps...)
+	rawDeps = append(rawDeps, rec.Meta.PostDepends...)
+	rawDeps = append(rawDeps, rec.Meta.RebuildAfter...)
+	for _, raw := range rawDeps {
 		a, err := depspec.Parse(raw)
 		if err != nil || a.Name == "" {
 			continue

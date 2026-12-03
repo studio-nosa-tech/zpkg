@@ -35,16 +35,18 @@ type Provided struct {
 
 // Candidate is one installable package version in one slot.
 type Candidate struct {
-	Recipe      *recipe.Recipe
-	Name        string
-	Slot        string
-	Key         string // name or name@slot
-	Version     string // FullVersion
-	Provides    []Provided
-	Depends     []depspec.Atom
-	MakeDepends []depspec.Atom
-	Conflicts   []depspec.Atom
-	IUse        []string
+	Recipe       *recipe.Recipe
+	Name         string
+	Slot         string
+	Key          string // name or name@slot
+	Version      string // FullVersion
+	Provides     []Provided
+	Depends      []depspec.Atom
+	MakeDepends  []depspec.Atom
+	PostDepends  []depspec.Atom
+	RebuildAfter []depspec.Atom
+	Conflicts    []depspec.Atom
+	IUse         []string
 
 	// InstalledOnly marks a candidate synthesized from the installed database
 	// because the recipe tree no longer describes this package key. It can
@@ -119,6 +121,12 @@ func newCandidate(r *recipe.Recipe) (*Candidate, error) {
 		return nil, err
 	}
 	if c.MakeDepends, err = parseAtoms(r, r.MakeDepends, "makedepends"); err != nil {
+		return nil, err
+	}
+	if c.PostDepends, err = parseAtoms(r, r.PostDepends, "postdepends"); err != nil {
+		return nil, err
+	}
+	if c.RebuildAfter, err = parseAtoms(r, r.RebuildAfter, "rebuild_after"); err != nil {
 		return nil, err
 	}
 	if c.Conflicts, err = parseAtoms(r, r.Conflicts, "conflicts"); err != nil {
@@ -202,6 +210,9 @@ type Result struct {
 	Order    []string // package keys (name or name@slot), dependencies first
 	Selected map[string]*Candidate
 	Targets  []string // selected package key for each input target
+	// PostAfter maps an owner key to the selected postdependency keys. These
+	// are installed after the owner and are not part of Order's build edges.
+	PostAfter map[string][]string
 }
 
 type targetRequirement struct {
@@ -326,7 +337,30 @@ func (r *Resolver) Resolve(rawTargets []string) (*Result, error) {
 		return nil, err
 	}
 
-	result := &Result{Order: order, Selected: selected, Targets: make([]string, len(targets))}
+	result := &Result{
+		Order: order, Selected: selected, Targets: make([]string, len(targets)),
+		PostAfter: map[string][]string{},
+	}
+	for key, c := range selected {
+		if c == nil || len(c.PostDepends) == 0 {
+			continue
+		}
+		seen := map[string]bool{}
+		var post []string
+		for _, a := range c.PostDepends {
+			if !r.active(c, a) {
+				continue
+			}
+			if k := r.targetKey(selected, a); k != "" && !seen[k] {
+				seen[k] = true
+				post = append(post, k)
+			}
+		}
+		if len(post) > 0 {
+			sort.Strings(post)
+			result.PostAfter[key] = post
+		}
+	}
 	for i, t := range targets {
 		k := r.targetKey(selected, t.atom)
 		if k == "" {
@@ -374,6 +408,8 @@ func (r *Resolver) recordCandidate(rec *pkgdb.Rec, current []*Candidate) *Candid
 	if rec.Meta != nil {
 		c.Depends = parseAtomsLenient(rec.Meta.Depends)
 		c.MakeDepends = parseAtomsLenient(rec.Meta.BuildDeps)
+		c.PostDepends = parseAtomsLenient(rec.Meta.PostDepends)
+		c.RebuildAfter = parseAtomsLenient(rec.Meta.RebuildAfter)
 		c.Conflicts = parseAtomsLenient(rec.Meta.Conflicts)
 		c.Provides = providedFromMeta(rec.Meta.Provides, c.Version)
 		c.UseFlags = append([]string{}, rec.Meta.UseFlags...)
@@ -386,6 +422,8 @@ func (r *Resolver) recordCandidate(rec *pkgdb.Rec, current []*Candidate) *Candid
 		base := current[0]
 		c.Depends = append([]depspec.Atom{}, base.Depends...)
 		c.MakeDepends = append([]depspec.Atom{}, base.MakeDepends...)
+		c.PostDepends = append([]depspec.Atom{}, base.PostDepends...)
+		c.RebuildAfter = append([]depspec.Atom{}, base.RebuildAfter...)
 		c.Conflicts = append([]depspec.Atom{}, base.Conflicts...)
 		c.Provides = append([]Provided{}, base.Provides...)
 	}
@@ -448,7 +486,7 @@ func (r *Resolver) assignActivities(s *sat.Solver, u *universe, varOf map[*Candi
 
 func (r *Resolver) addDependencyClauses(s *sat.Solver, u *universe, varOf map[*Candidate]sat.Lit) {
 	for _, c := range u.all {
-		for _, a := range allDeps(c) {
+		for _, a := range selectionDeps(c) {
 			if !r.active(c, a) {
 				continue
 			}
@@ -1030,7 +1068,7 @@ func (r *Resolver) unsatError(s *sat.Solver, core []sat.Lit, targets []targetReq
 	for depth := 0; depth < 3 && len(rel) < 500; depth++ {
 		var next []*Candidate
 		for _, c := range frontier {
-			for _, a := range allDeps(c) {
+			for _, a := range selectionDeps(c) {
 				if !r.active(c, a) {
 					continue
 				}
@@ -1051,7 +1089,7 @@ func (r *Resolver) unsatError(s *sat.Solver, core []sat.Lit, targets []targetReq
 	sort.Strings(relKeys)
 	for _, k := range relKeys {
 		c := rel[k]
-		for _, a := range allDeps(c) {
+		for _, a := range selectionDeps(c) {
 			if !r.active(c, a) {
 				continue
 			}
@@ -1109,6 +1147,17 @@ func allDeps(c *Candidate) []depspec.Atom {
 	return out
 }
 
+// selectionDeps are the atoms that must have a selected candidate. Post
+// dependencies are included here but deliberately excluded from allDeps so
+// dependencyEdges/orderSolution/repairCycles never see a build-order cycle.
+func selectionDeps(c *Candidate) []depspec.Atom {
+	out := make([]depspec.Atom, 0, len(c.Depends)+len(c.MakeDepends)+len(c.PostDepends))
+	out = append(out, c.Depends...)
+	out = append(out, c.MakeDepends...)
+	out = append(out, c.PostDepends...)
+	return out
+}
+
 func containsCandidate(cs []*Candidate, c *Candidate) bool {
 	for _, x := range cs {
 		if x == c {
@@ -1161,6 +1210,8 @@ func MetadataChanged(c *Candidate, rec *pkgdb.Rec, opts options.Options) bool {
 	}
 	if !sameStrings(c.Recipe.Depends, rec.Meta.Depends) ||
 		!sameStrings(c.Recipe.MakeDepends, rec.Meta.BuildDeps) ||
+		!sameStrings(c.Recipe.PostDepends, rec.Meta.PostDepends) ||
+		!sameStrings(c.Recipe.RebuildAfter, rec.Meta.RebuildAfter) ||
 		!sameStrings(c.Recipe.Provides, rec.Meta.Provides) ||
 		!sameStrings(c.Recipe.Conflicts, rec.Meta.Conflicts) {
 		return true

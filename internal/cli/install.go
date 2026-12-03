@@ -7,11 +7,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/studio-nosa-tech/zpkg/internal/build"
 	"github.com/studio-nosa-tech/zpkg/internal/config"
+	"github.com/studio-nosa-tech/zpkg/internal/depspec"
 	"github.com/studio-nosa-tech/zpkg/internal/install"
 	"github.com/studio-nosa-tech/zpkg/internal/options"
 	"github.com/studio-nosa-tech/zpkg/internal/pkgdb"
@@ -50,6 +52,8 @@ func metaFromRecipe(r *recipe.Recipe, use, videoCards []string, channel string) 
 		VideoCards:   videoCards,
 		Depends:      append([]string{}, r.Depends...),
 		BuildDeps:    append([]string{}, r.MakeDepends...),
+		PostDepends:  append([]string{}, r.PostDepends...),
+		RebuildAfter: append([]string{}, r.RebuildAfter...),
 		Provides:     append([]string{}, r.Provides...),
 		Conflicts:    append([]string{}, r.Conflicts...),
 		RecipeDigest: digest,
@@ -76,8 +80,10 @@ func recipeTreeOrigin(r *recipe.Recipe, cfg config.Config) (root, keyID string, 
 // installJob is one package in the resolved install order. target marks a
 // package named on the command line (dependencies are pulled in by resolve).
 type installJob struct {
-	r      *recipe.Recipe
-	target bool
+	key       string
+	r         *recipe.Recipe
+	target    bool
+	bootstrap bool // first build runs without rebuild_after deps
 }
 
 // cmdBuildInstall builds each package in dependency order, skipping already
@@ -111,7 +117,15 @@ func cmdBuildInstall(targets []string, doInstall bool, o installOptions) error {
 			targetSet[key] = true
 		}
 	}
-	return installResolved(cfg, res, nil, targetSet, doInstall, o)
+	o.applied = map[string]bool{}
+	o.bootstrapPending = map[string]bool{}
+	if err := installResolved(cfg, res, nil, targetSet, doInstall, o); err != nil {
+		return err
+	}
+	if doInstall {
+		return bootstrapRebuild(cfg, res, o)
+	}
+	return nil
 }
 
 // installResolved builds and installs a pre-resolved plan. handleKeys limits
@@ -132,6 +146,12 @@ func installResolved(cfg config.Config, res *resolve.Result, handleKeys, targetK
 		k := pkgdb.SlotKey(rec.Name, rec.Slot)
 		installed[k] = rec.VersionString()
 		recByKey[k] = rec
+	}
+	if o.applied == nil {
+		o.applied = map[string]bool{}
+	}
+	if o.bootstrapPending == nil {
+		o.bootstrapPending = map[string]bool{}
 	}
 
 	// Collect every recipe first: the pre-build plan and the "(i of n)" in
@@ -171,6 +191,15 @@ func installResolved(cfg config.Config, res *resolve.Result, handleKeys, targetK
 				metaChanged = resolve.MetadataChanged(c, rec, cfg.Options)
 			}
 		}
+		// rebuild_after is a trigger, not a build dependency. If any trigger
+		// is not installed yet, the first build runs without it and the final
+		// rebuild happens after the whole transaction.
+		pending := len(c.RebuildAfter) > 0 &&
+			!installedSatisfies(installed, c.RebuildAfter) &&
+			selectedSatisfies(res, c.RebuildAfter)
+		if pending {
+			o.bootstrapPending[key] = true
+		}
 		// Dependencies are skipped only when the selected version and its
 		// metadata are already installed. A dependency that must change to
 		// satisfy a version constraint is rebuilt like a target.
@@ -180,7 +209,7 @@ func installResolved(cfg config.Config, res *resolve.Result, handleKeys, targetK
 			phase("Skipping %s (already installed)", pkgLabel(r))
 			continue
 		}
-		jobs = append(jobs, installJob{r: r, target: targetKeys[key]})
+		jobs = append(jobs, installJob{key: key, r: r, target: targetKeys[key], bootstrap: pending})
 	}
 
 	if len(jobs) > 0 && !o.skipPlan {
@@ -222,8 +251,10 @@ func installResolved(cfg config.Config, res *resolve.Result, handleKeys, targetK
 		opts := cfg.Options.ForPackage(r.Name)
 
 		var res *build.Result
-		// --clean and --repro-check require a fresh source build.
-		if !o.clean && !o.reproCheck {
+		// --clean and --repro-check require a fresh source build. A first
+		// bootstrap build must also come from source so it cannot pick up a
+		// cached artifact that was built with the rebuild_after packages.
+		if !o.clean && !o.reproCheck && !jb.bootstrap {
 			res = build.LoadBinpkg(r, cfg)
 			if res == nil {
 				// No local cache hit: try a configured binary package
@@ -259,7 +290,7 @@ func installResolved(cfg config.Config, res *resolve.Result, handleKeys, targetK
 			if err := build.CleanOldWork(r, cfg); err != nil {
 				fmt.Fprintln(os.Stderr, "zpkg: warning: clean old workdir:", err)
 			}
-			if cfg.BuildBinpkg || o.reproCheck {
+			if !jb.bootstrap && (cfg.BuildBinpkg || o.reproCheck) {
 				if _, err := build.PackBinpkg(r, res, cfg.Cache, opts.HashFor(r.UsesVideoCards()), cfg.Channel); err != nil {
 					fmt.Fprintln(os.Stderr, "zpkg: binpkg pack failed:", err)
 				} else {
@@ -350,7 +381,7 @@ func installResolved(cfg config.Config, res *resolve.Result, handleKeys, targetK
 			continue
 		}
 		p := preparedInstall{
-			r: r, res: res, meta: meta, info: info, label: label,
+			key: jb.key, r: r, res: res, meta: meta, info: info, label: label,
 			fromBinpkg: fromBinpkg, index: i, total: len(jobs),
 		}
 		if o.deferInstall {
@@ -362,11 +393,13 @@ func installResolved(cfg config.Config, res *resolve.Result, handleKeys, targetK
 		if err := applyPrepared(p, cfg, db, targetKeys, o); err != nil {
 			return err
 		}
+		o.applied[jb.key] = true
 	}
 	for _, p := range staged {
 		if err := applyPrepared(p, cfg, db, targetKeys, o); err != nil {
 			return err
 		}
+		o.applied[p.key] = true
 	}
 	if !cfg.KeepSources {
 		for _, res := range sourceResults {
@@ -378,9 +411,53 @@ func installResolved(cfg config.Config, res *resolve.Result, handleKeys, targetK
 	return nil
 }
 
+// bootstrapRebuild performs the final build for packages that had a
+// rebuild_after package installed in this transaction. It runs after all
+// normal installs so the trigger packages are present in the build root.
+func bootstrapRebuild(cfg config.Config, res *resolve.Result, o installOptions) error {
+	if o.pretend || o.reproCheck {
+		return nil
+	}
+	owners := map[string]bool{}
+	for key := range o.bootstrapPending {
+		owners[key] = true
+	}
+	for key, c := range res.Selected {
+		if c == nil || c.Recipe == nil || len(c.RebuildAfter) == 0 {
+			continue
+		}
+		// A package built with its trigger already present is final.
+		if o.applied[key] && !o.bootstrapPending[key] {
+			continue
+		}
+		if appliedSatisfies(o.applied, res, c.RebuildAfter) {
+			owners[key] = true
+		}
+	}
+	if len(owners) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(owners))
+	for key := range owners {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	phase("Rebuilding %d package(s) after postdepends", len(keys))
+	err := installResolved(cfg, res, owners, owners, true, installOptions{
+		force: true, clean: true, asdeps: true, skipPlan: true,
+		noSandbox: o.noSandbox, channel: o.channel,
+		applied: map[string]bool{}, bootstrapPending: map[string]bool{},
+	})
+	if err != nil {
+		return fmt.Errorf("postdepends rebuild failed: %w", err)
+	}
+	return nil
+}
+
 // preparedInstall is one built package waiting to be applied. It exists so
 // "zpkg upgrade" can finish every build before touching the live system.
 type preparedInstall struct {
+	key        string
 	r          *recipe.Recipe
 	res        *build.Result
 	meta       *pkgdb.Meta
@@ -590,6 +667,96 @@ func refreshLdconfig(cfg config.Config) {
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// installedSatisfies reports whether every atom is satisfied by an installed
+// package version.
+func installedSatisfies(installed map[string]string, atoms []depspec.Atom) bool {
+	for _, a := range atoms {
+		ok := false
+		for key, ver := range installed {
+			name, slot := pkgdb.SplitKey(key)
+			if a.Name != name {
+				continue
+			}
+			if a.Slot != "" && a.Slot != slot {
+				continue
+			}
+			if a.Matches(ver) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// appliedSatisfies reports whether every atom is satisfied by a package
+// installed during this transaction.
+func appliedSatisfies(applied map[string]bool, res *resolve.Result, atoms []depspec.Atom) bool {
+	for _, a := range atoms {
+		ok := false
+		for key := range applied {
+			c := res.Selected[key]
+			if c == nil {
+				continue
+			}
+			if a.Name != c.Name && !candidateProvides(c, a.Name) {
+				continue
+			}
+			if a.Slot != "" && a.Slot != c.Slot {
+				continue
+			}
+			if a.Matches(c.Version) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// selectedSatisfies reports whether every atom has a selected candidate.
+// rebuild_after must not trigger a rebuild when the trigger package is not
+// part of this plan at all.
+func selectedSatisfies(res *resolve.Result, atoms []depspec.Atom) bool {
+	for _, a := range atoms {
+		ok := false
+		for _, c := range res.Selected {
+			if c == nil {
+				continue
+			}
+			if a.Name != c.Name && !candidateProvides(c, a.Name) {
+				continue
+			}
+			if a.Slot != "" && a.Slot != c.Slot {
+				continue
+			}
+			if a.Matches(c.Version) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func candidateProvides(c *resolve.Candidate, name string) bool {
+	for _, p := range c.Provides {
+		if p.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // cmdRecover repairs the state left by an interrupted install or removal.

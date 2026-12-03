@@ -10,7 +10,7 @@ import (
 )
 
 // Version is the zpkg release version shipped by this source tree.
-const Version = "0.6.2"
+const Version = "0.6.3"
 
 const usage = `zpkg - ZIGNOS package manager (v` + Version + `)
 
@@ -200,6 +200,11 @@ type installOptions struct {
 	deferInstall bool
 	skipPlan     bool
 	channel      string
+
+	// Two-phase build bookkeeping. The caller supplies the maps so it can
+	// inspect the result after installResolved returns.
+	applied          map[string]bool
+	bootstrapPending map[string]bool
 }
 
 // parseInstallArgs separates flags from package names.

@@ -161,16 +161,20 @@ func cmdUpgrade(args []string) error {
 		// later build failure does not replace any installed version.
 		newDeps, changes := splitUpgradeEntries(plan.Entries)
 		before := snapshotVersions(db, plan.Entries)
+		applied := map[string]bool{}
+		bootstrapPending := map[string]bool{}
 		if len(newDeps) > 0 {
 			phase("Installing %d new dependency(s) before building", len(newDeps))
 			installOpts := installOptions{
-				force:      true,
-				asdeps:     true,
-				noSandbox:  o.noSandbox,
-				clean:      o.clean,
-				reproCheck: o.reproCheck,
-				skipPlan:   true,
-				channel:    o.channel,
+				force:            true,
+				asdeps:           true,
+				noSandbox:        o.noSandbox,
+				clean:            o.clean,
+				reproCheck:       o.reproCheck,
+				skipPlan:         true,
+				channel:          o.channel,
+				applied:          applied,
+				bootstrapPending: bootstrapPending,
 			}
 			keys := keySet(newDeps)
 			if err := installResolved(cfg, plan.Resolution, keys, keys, true, installOpts); err != nil {
@@ -180,14 +184,16 @@ func cmdUpgrade(args []string) error {
 		}
 		if len(changes) > 0 {
 			installOpts := installOptions{
-				force:        true,
-				asdeps:       true,
-				noSandbox:    o.noSandbox,
-				clean:        o.clean,
-				reproCheck:   o.reproCheck,
-				deferInstall: true,
-				skipPlan:     true,
-				channel:      o.channel,
+				force:            true,
+				asdeps:           true,
+				noSandbox:        o.noSandbox,
+				clean:            o.clean,
+				reproCheck:       o.reproCheck,
+				deferInstall:     true,
+				skipPlan:         true,
+				channel:          o.channel,
+				applied:          applied,
+				bootstrapPending: bootstrapPending,
 			}
 			phase("Building %d package(s) before installing", len(changes))
 			keys := keySet(changes)
@@ -195,6 +201,13 @@ func cmdUpgrade(args []string) error {
 				printUpgradeRecovery(plan, db, before)
 				return fmt.Errorf("upgrade failed: %w", err)
 			}
+		}
+		if err := bootstrapRebuild(cfg, plan.Resolution, installOptions{
+			noSandbox: o.noSandbox, channel: o.channel, reproCheck: o.reproCheck,
+			applied: applied, bootstrapPending: bootstrapPending,
+		}); err != nil {
+			printUpgradeRecovery(plan, db, before)
+			return fmt.Errorf("upgrade failed: %w", err)
 		}
 		// Record the resolved key (name@slot) rather than the raw atom, so
 		// "upgrade virtual/foo" stores the provider and ">=foo-2" stores the

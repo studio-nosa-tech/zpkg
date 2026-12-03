@@ -197,6 +197,12 @@ func cmdInfo(names []string) error {
 		if len(r.MakeDepends) > 0 {
 			fmt.Printf("  makedepends: %s\n", joinDeps(r.MakeDepends))
 		}
+		if len(r.PostDepends) > 0 {
+			fmt.Printf("  postdepends: %s\n", joinDeps(r.PostDepends))
+		}
+		if len(r.RebuildAfter) > 0 {
+			fmt.Printf("  rebuild_after: %s\n", joinDeps(r.RebuildAfter))
+		}
 		if len(r.Provides) > 0 {
 			fmt.Printf("  provides: %s\n", joinDeps(r.Provides))
 		}

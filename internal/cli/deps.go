@@ -177,12 +177,16 @@ func reverseDependents(cfg config.Config, db pkgdb.DB, targets []string) ([]stri
 		if rec.Meta != nil {
 			rawDeps = append(rawDeps, rec.Meta.Depends...)
 			rawDeps = append(rawDeps, rec.Meta.BuildDeps...)
+			rawDeps = append(rawDeps, rec.Meta.PostDepends...)
+			rawDeps = append(rawDeps, rec.Meta.RebuildAfter...)
 			if len(rec.Meta.UseFlags) > 0 {
 				useFlags = rec.Meta.UseFlags
 			}
 		} else if r, err := recipe.LoadCandidate(cfg.Repos, pkgdb.SlotKey(ref.Name, ref.Slot)); err == nil {
 			rawDeps = append(rawDeps, r.Depends...)
 			rawDeps = append(rawDeps, r.MakeDepends...)
+			rawDeps = append(rawDeps, r.PostDepends...)
+			rawDeps = append(rawDeps, r.RebuildAfter...)
 		}
 		for _, raw := range rawDeps {
 			a, err := depspec.Parse(raw)

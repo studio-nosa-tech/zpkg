@@ -34,20 +34,22 @@ import (
 // Only version, sources/checksums and build are required. Everything else
 // is optional so v0 recipes keep working unchanged.
 type Recipe struct {
-	Name        string
-	Dir         string // recipe directory
-	Repo        string // repo directory this recipe was found in
-	Version     string
-	Revision    int      // recipe revision (-rN), 0 when unset
-	Slot        string   // slot ("0" when unset)
-	IUse        []string // USE flags this recipe understands
-	Provides    []string // virtual packages this recipe satisfies
-	Conflicts   []string // packages that must not be installed alongside
-	Sources     []string
-	Checksums   []string // aligned with Sources by index
-	Depends     []string // runtime dependencies
-	MakeDepends []string // build-only dependencies
-	Build       string   // path of the build script
+	Name         string
+	Dir          string // recipe directory
+	Repo         string // repo directory this recipe was found in
+	Version      string
+	Revision     int      // recipe revision (-rN), 0 when unset
+	Slot         string   // slot ("0" when unset)
+	IUse         []string // USE flags this recipe understands
+	Provides     []string // virtual packages this recipe satisfies
+	Conflicts    []string // packages that must not be installed alongside
+	Sources      []string
+	Checksums    []string // aligned with Sources by index
+	Depends      []string // runtime dependencies
+	MakeDepends  []string // build-only dependencies
+	PostDepends  []string // runtime dependencies installed after (PDEPEND-like)
+	RebuildAfter []string // packages whose installation triggers a rebuild
+	Build        string   // path of the build script
 
 	// BuildNetwork overrides the global build network policy for this
 	// recipe. nil means "inherit"; false means "deny even if the global
@@ -372,6 +374,12 @@ func load(dir, name, dirSlot string, hasSlot bool) (*Recipe, error) {
 		return nil, err
 	}
 	if r.MakeDepends, err = readLines(filepath.Join(dir, "makedepends"), true); err != nil {
+		return nil, err
+	}
+	if r.PostDepends, err = readLines(filepath.Join(dir, "postdepends"), true); err != nil {
+		return nil, err
+	}
+	if r.RebuildAfter, err = readLines(filepath.Join(dir, "rebuild_after"), true); err != nil {
 		return nil, err
 	}
 	if r.IUse, err = readLines(filepath.Join(dir, "iuse"), true); err != nil {

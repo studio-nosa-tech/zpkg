@@ -38,12 +38,14 @@ type Meta struct {
 	UseFlags  []string `json:"useflags,omitempty"`
 	// VideoCards is non-nil only for packages whose recipe declares a
 	// video_cards file; it records the VIDEO_CARDS selection used to build.
-	VideoCards []string `json:"videocards"`
-	Depends    []string `json:"depends,omitempty"`      // runtime dependencies
-	BuildDeps  []string `json:"builddepends,omitempty"` // build-only dependencies
-	Provides   []string `json:"provides,omitempty"`     // virtual packages this record satisfies
-	Conflicts  []string `json:"conflicts,omitempty"`    // packages this record must not coexist with
-	BuildID    string   `json:"buildid,omitempty"`
+	VideoCards   []string `json:"videocards"`
+	Depends      []string `json:"depends,omitempty"`       // runtime dependencies
+	BuildDeps    []string `json:"builddepends,omitempty"`  // build-only dependencies
+	PostDepends  []string `json:"postdepends,omitempty"`   // runtime dependencies installed after
+	RebuildAfter []string `json:"rebuild_after,omitempty"` // packages that trigger a rebuild
+	Provides     []string `json:"provides,omitempty"`      // virtual packages this record satisfies
+	Conflicts    []string `json:"conflicts,omitempty"`     // packages this record must not coexist with
+	BuildID      string   `json:"buildid,omitempty"`
 
 	// Provenance of this installation. Origin is "source", "binpkg" (local
 	// build cache) or "binrepo". For binrepo, the key and generation describe
