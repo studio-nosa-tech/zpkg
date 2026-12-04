@@ -198,6 +198,23 @@ zpkg bump --all-packages --all-channels --apply --build --pr --yes
 - `--all-channels` は一括 PR 用。マージはチャンネルごとに
   unstable → testing → stable の順で確認する
 
+### `--pr` と GitHub CLI
+
+`--pr --yes` はブランチを push したうえで PR を作る。`gh` が PATH にあれば
+`gh pr create` で自動作成し、無ければ compare URL を表示する。stage3 には
+既定で `gh` は入っていない。
+
+`github-cli` を入れてログインしてから実行するのが推奨。
+
+```sh
+zpkg install github-cli
+gh auth login
+zpkg bump --all-packages --channel testing --apply --build --pr --yes
+```
+
+`gh` が未ログインなどで失敗した場合も、ブランチは push 済みで compare URL が
+表示される。CI では `GH_TOKEN` / `GITHUB_TOKEN` を使える。
+
 ### 安全装置
 
 - `--check` はレシピを書き換えない。`--apply` を明示したときだけ書く。
