@@ -114,3 +114,32 @@ func TestBumpCLIRequirementFlagsValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestBumpCLIAllPackagesCheck(t *testing.T) {
+	tree := t.TempDir()
+	writeBumpRecipe(t, tree, "stable", "manual", "1.0", nil)
+	out, err := captureStdout(t, func() error {
+		return cmdBump([]string{"--all-packages", "--check", "--tree", tree, "--channel", "stable"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Summary:") || !strings.Contains(out, "manual") {
+		t.Fatalf("output = %q", out)
+	}
+}
+
+func TestBumpCLIAllPackagesValidation(t *testing.T) {
+	cases := [][]string{
+		{"--all-packages"},
+		{"--all-packages", "--apply", "foo"},
+		{"--all-packages", "--apply", "--stable", "1.0"},
+		{"--all-packages", "--apply", "--source", "archive.tar.xz"},
+		{"--all-packages", "--check", "--check-deps", "foo"},
+	}
+	for _, args := range cases {
+		if err := cmdBump(args); err == nil {
+			t.Errorf("%v was accepted", args)
+		}
+	}
+}

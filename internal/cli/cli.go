@@ -10,7 +10,7 @@ import (
 )
 
 // Version is the zpkg release version shipped by this source tree.
-const Version = "0.6.3"
+const Version = "0.6.4"
 
 const usage = `zpkg - ZIGNOS package manager (v` + Version + `)
 
@@ -84,6 +84,11 @@ Usage:
                               version; --check is read-only, --apply rewrites
                               only after validation, --build verifies the
                               result and rolls back on failure
+  zpkg bump --all-packages [--channel CH|--all-channels] --apply [--build]
+            [--commit] [--pr] [--yes]
+                              detect and apply every recipe update at once;
+                              manual/blocked recipes are reported and skipped,
+                              and one PR can cover the whole batch
   zpkg key generate --private <path> [--public <path>]
                               create an Ed25519 signing key pair
   zpkg key import <pubkey>... add a trusted repository/recipe signing key

@@ -21,6 +21,9 @@ Usage:
             [--allow-downgrade] [--accept-retag] [--allow-series-change]
             [--keep-revision] [--no-build-rewrite] [--commit] [--pr] [--yes]
             [--stable V] [--testing V] [--unstable V] [--cache DIR] [--json]
+  zpkg bump --all-packages [--tree DIR] [--channel CH|--all-channels]
+            [--apply] [--build] [--commit] [--pr] [--yes]
+            [--ignore-requirements] [--force] [--cache DIR] [--json]
 
 Automatic detection uses update.conf when present. Without it, a recipe with
 one versioned source is inferred as github (archive/release URLs) or url
@@ -36,6 +39,12 @@ minimum dependency versions and refuses to apply when a declared dependency
 in the recipe tree is too old (--ignore-requirements overrides this).
 --check-deps performs the same inspection for an explicit package without
 writing; --check --all-channels stays fast and does not download sources.
+
+--all-packages scans every recipe in the selected channel(s) and, with --apply,
+applies every detected update that passes validation. Recipes that are manual,
+blocked, have no update, or fail upstream detection are reported and skipped.
+A build failure rolls back the whole batch. Use --pr --yes to push one branch
+and open one PR for the applied updates.
 `
 
 func cmdBump(args []string) error {
@@ -60,6 +69,8 @@ func cmdBump(args []string) error {
 			o.Apply = true
 		case a == "--all-channels":
 			o.All = true
+		case a == "--all-packages":
+			o.AllPackages = true
 		case a == "--build":
 			o.Build = true
 		case a == "--no-sandbox":
@@ -138,11 +149,28 @@ func cmdBump(args []string) error {
 	if o.PR {
 		o.Commit = true
 	}
+	if o.AllPackages {
+		if len(packages) > 0 {
+			return fmt.Errorf("--all-packages cannot be combined with package names")
+		}
+		if o.Version != "" || len(o.Versions) > 0 {
+			return fmt.Errorf("--all-packages cannot be combined with an explicit version")
+		}
+		if o.Source != "" {
+			return fmt.Errorf("--all-packages cannot be combined with --source")
+		}
+		if o.CheckDeps {
+			return fmt.Errorf("--all-packages cannot be combined with --check-deps")
+		}
+		if !check && !o.Apply {
+			return fmt.Errorf("--all-packages needs --check or --apply")
+		}
+	}
 	if o.Commit && !o.Apply {
 		return fmt.Errorf("--commit/--pr needs --apply")
 	}
-	if o.Apply && len(packages) == 0 {
-		return fmt.Errorf("bump --apply needs a package name")
+	if o.Apply && len(packages) == 0 && !o.AllPackages {
+		return fmt.Errorf("bump --apply needs a package name or --all-packages")
 	}
 	if o.CheckDeps {
 		if !check {
@@ -165,7 +193,7 @@ func cmdBump(args []string) error {
 	if err != nil {
 		return err
 	}
-	if o.Apply {
+	if o.Apply && !o.AllPackages {
 		for _, p := range plans {
 			switch p.Status {
 			case bump.StatusManual:
@@ -339,6 +367,15 @@ func printBumpPlans(plans []*bump.Plan, o bump.Options, check bool) {
 				}
 			}
 		}
+	}
+	if o.AllPackages {
+		count := map[bump.Status]int{}
+		for _, p := range plans {
+			count[p.Status]++
+		}
+		fmt.Printf("Summary: %d update, %d no-update, %d manual, %d blocked, %d downgrade, %d error\n",
+			count[bump.StatusUpdate], count[bump.StatusNoUpdate], count[bump.StatusManual],
+			count[bump.StatusBlocked], count[bump.StatusDowngrade], count[bump.StatusError])
 	}
 	if o.Apply {
 		for _, p := range plans {

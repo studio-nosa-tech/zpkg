@@ -73,6 +73,7 @@ Total: 2 packages (1 target, 1 dependency)
 | `mkindex [--key <private>] [--generation N] [--expires ...] [dir]` | binpkg リポジトリ用 `index.json` を生成。`--key` で署名し `keys/<keyid>.pub` も出力 |
 | `sync [--from <src>] [--dest <dir>] [--git] [--branch <name>] [-n] [--allow-unsigned]` | レシピツリー全体を stage3/レシピ tarball・ディレクトリ・URL・git リポジトリから置換。署名付き `recipes.manifest` を検証 |
 | `bump --check [pkg...]` / `bump <pkg> [ver] --apply` | 上流の新バージョンを検出し、`version` / `sources` / `checksums` / `build` / `revision` を更新。`update.conf` が無いレシピも `version` と `sources` から検出方法を自動推論する(下記) |
+| `bump --all-packages [--channel CH\|--all-channels] --apply [--build] [--commit] [--pr] [--yes]` | 全レシピを一斉に検出・適用。`manual` / `blocked` などはスキップし、PR は 1 本にまとめる |
 | `overlay add <name> [url] [--branch B] [--priority N] [--allow-unsigned] [--no-sync]` | 追加のレシピリポジトリを登録して同期。`zignos-menu` は URL 組み込み |
 | `overlay list` / `sync [name]` / `remove <name> [--keep-tree]` | オーバーレイの一覧・更新・削除 |
 | `key generate --private <path> [--public <path>]` | Ed25519 署名鍵ペアを生成(秘密鍵 0600) |
@@ -173,6 +174,29 @@ zpkg bump mesa --channel testing --apply --build
 zpkg bump mesa --channel testing --apply --build --commit
 zpkg bump mesa --channel testing --apply --build --pr --yes
 ```
+
+### 全パッケージを一斉に適用
+
+`--all-packages` を付けると、選択したチャンネルの全レシピを検出し、`--apply` で
+更新可能なものをまとめて適用する。
+
+```sh
+# testing の全レシピを検出して適用し、ビルドまで検証
+zpkg bump --all-packages --channel testing --apply --build
+
+# 全チャンネルを一括で PR にする(1 ブランチ・1 PR)
+zpkg bump --all-packages --all-channels --apply --build --pr --yes
+```
+
+- `manual` / `no-update` / `blocked` / `downgrade` / `error` のレシピは変更せず、
+  一覧と `Summary` に残る
+- 1 つのレシピの検出・取得・検証に失敗しても他は続行する(適用前に失敗した
+  ものは書き込まれない)
+- `--build` で 1 つでもビルドに失敗したら、そのバッチ全体をロールバックする
+- `--pr` は適用した全レシピを 1 ブランチ・1 PR にまとめる(`--build` と
+  `--yes` が必須)
+- `--all-channels` は一括 PR 用。マージはチャンネルごとに
+  unstable → testing → stable の順で確認する
 
 ### 安全装置
 

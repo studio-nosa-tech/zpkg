@@ -29,10 +29,14 @@ const (
 
 // Options controls a bump invocation.
 type Options struct {
-	Tree     string
-	Channel  string
-	All      bool
-	Packages []string
+	Tree    string
+	Channel string
+	All     bool
+	// AllPackages scans every recipe in the selected channel(s). With Apply
+	// it applies every detected update, skipping recipes that cannot be
+	// planned or that fail validation.
+	AllPackages bool
+	Packages    []string
 
 	Version  string            // explicit version for one channel
 	Versions map[string]string // per-channel explicit versions
@@ -107,6 +111,23 @@ func Run(ctx context.Context, opts Options) ([]*Plan, error) {
 			return nil, fmt.Errorf("--pr pushes a branch and opens a PR; pass --yes to confirm")
 		}
 	}
+	if opts.AllPackages {
+		if len(opts.Packages) > 0 {
+			return nil, fmt.Errorf("--all-packages cannot be combined with package names")
+		}
+		if opts.Version != "" || len(opts.Versions) > 0 {
+			return nil, fmt.Errorf("--all-packages cannot be combined with an explicit version")
+		}
+		if opts.Source != "" {
+			return nil, fmt.Errorf("--all-packages cannot be combined with --source")
+		}
+		if opts.CheckDeps {
+			return nil, fmt.Errorf("--all-packages cannot be combined with --check-deps")
+		}
+	}
+	if opts.Apply && len(opts.Packages) == 0 && !opts.AllPackages {
+		return nil, fmt.Errorf("bump --apply needs a package name or --all-packages")
+	}
 	tree, err := resolveTree(opts.Tree)
 	if err != nil {
 		return nil, err
@@ -126,7 +147,7 @@ func Run(ctx context.Context, opts Options) ([]*Plan, error) {
 		}
 		pkgs := opts.Packages
 		if len(pkgs) == 0 {
-			if opts.Apply {
+			if opts.Apply && !opts.AllPackages {
 				return nil, fmt.Errorf("bump --apply needs a package name")
 			}
 			pkgs, err = scanPackages(repos)
@@ -137,6 +158,16 @@ func Run(ctx context.Context, opts Options) ([]*Plan, error) {
 		for _, pkg := range pkgs {
 			p, err := planOne(ctx, tree, ch, repos, pkg, opts)
 			if err != nil {
+				if opts.AllPackages {
+					// A bulk run must not stop at one recipe with an
+					// unreachable or malformed upstream. Record it and
+					// continue; the summary shows what was skipped.
+					plans = append(plans, &Plan{
+						Tree: tree, Channel: ch, Package: pkg,
+						Status: StatusError, Note: err.Error(),
+					})
+					continue
+				}
 				return nil, err
 			}
 			plans = append(plans, p)
@@ -159,6 +190,16 @@ func Run(ctx context.Context, opts Options) ([]*Plan, error) {
 				continue
 			}
 			if err := preparePlan(ctx, p, opts); err != nil {
+				if opts.AllPackages {
+					// Nothing has been written yet. Leave this recipe
+					// untouched and keep preparing the rest; a blocked
+					// requirement is already recorded as StatusBlocked.
+					if p.Status == StatusUpdate {
+						p.Status = StatusError
+					}
+					p.Note = err.Error()
+					continue
+				}
 				return plans, err
 			}
 			prepared = append(prepared, p)
@@ -402,10 +443,11 @@ func planOne(ctx context.Context, tree, ch string, repos []string, pkg string, o
 			return p, nil
 		}
 		if err != nil {
-			// A full --check scans every recipe, including upstreams that
-			// are temporarily unreachable. Report those in the plan and
-			// keep going; an explicit package or --apply still fails.
-			if !opts.Apply && len(opts.Packages) == 0 {
+			// A full scan (check or --all-packages) covers every recipe,
+			// including upstreams that are temporarily unreachable. Report
+			// those in the plan and keep going; an explicit package still
+			// fails.
+			if opts.AllPackages || (!opts.Apply && len(opts.Packages) == 0) {
 				p.Status = StatusError
 				p.Note = err.Error()
 				return p, nil
