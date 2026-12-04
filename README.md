@@ -535,6 +535,11 @@ BUILD_NET=1
 ビルド時のネットワークは既定で許可する。再現性を重視する場合は
 `BUILD_NET=0` / `ZPKG_BUILD_NET=0` で拒否でき、`--unshare-net` が付く。
 
+`/etc/resolv.conf` が `/run` や `/mnt` 配下への symlink でも DNS が使えるように、
+解決済みのターゲットを同じパスへ読み取り専用で再 bind する。これがないと
+`/run` の tmpfs で symlink が壊れ、Go が `::1:53` にフォールバックして
+モジュール取得に失敗する。
+
 レシピの `build_network` ファイル(`1` / `0`)がグローバル設定を上書きする。
 Go モジュールを取得する `age` / `fzf` / `restic` は `1` を明示している。
 

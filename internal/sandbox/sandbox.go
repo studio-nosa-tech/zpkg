@@ -99,6 +99,39 @@ func exists(probeRoot, p string) bool {
 	return err == nil
 }
 
+// resolvConfTarget returns the sandbox path whose parent directory is masked
+// and which must be re-bound so /etc/resolv.conf keeps working. Mounting
+// directly over /etc/resolv.conf is not possible when it is a symlink:
+// mount(2) follows the destination symlink, which is exactly the masked target.
+func resolvConfTarget(probeRoot string, maskedDirs []string) (string, bool) {
+	host := "/etc/resolv.conf"
+	if probeRoot != "" {
+		host = filepath.Join(probeRoot, "etc", "resolv.conf")
+	}
+	resolved, err := filepath.EvalSymlinks(host)
+	if err != nil {
+		return "", false
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	target := resolved
+	if probeRoot != "" {
+		rel, err := filepath.Rel(probeRoot, resolved)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", false
+		}
+		target = "/" + filepath.ToSlash(rel)
+	}
+	for _, d := range maskedDirs {
+		if target == d || strings.HasPrefix(target, d+"/") {
+			return target, true
+		}
+	}
+	return "", false
+}
+
 // Args returns the bubblewrap argv (without the bwrap executable itself).
 func Args(o Options) []string {
 	args := []string{
@@ -126,21 +159,34 @@ func Args(o Options) []string {
 
 	// Private writable scratch space. /var/lib also hides the package DB and
 	// service state; /home and /root hide user secrets.
-	for _, d := range []string{
+	maskedDirs := []string{
 		"/tmp", "/run", "/var/tmp", "/var/lib", "/var/log", "/var/spool",
 		"/root", "/home", "/mnt", "/media", "/srv",
-	} {
+	}
+	for _, d := range maskedDirs {
 		if exists(o.ProbeRoot, d) {
 			args = append(args, "--tmpfs", d)
 		}
 	}
-	for _, d := range []string{
+	sensitiveDirs := []string{
 		"/etc/ssh", "/etc/ssl/private", "/etc/zpkg", "/etc/pki",
 		"/etc/security", "/etc/NetworkManager/system-connections",
 		"/etc/wpa_supplicant",
-	} {
+	}
+	for _, d := range sensitiveDirs {
 		if exists(o.ProbeRoot, d) {
 			args = append(args, "--tmpfs", d)
+		}
+	}
+	// A network build needs the host resolver. On hosts where
+	// /etc/resolv.conf is a symlink into /run (NetworkManager, resolved),
+	// masking /run leaves the symlink dangling and Go falls back to ::1:53.
+	// Re-expose the resolved target at its real path; the symlink in /etc
+	// then resolves normally inside the sandbox.
+	if o.Network {
+		allMasked := append(append([]string{}, maskedDirs...), sensitiveDirs...)
+		if src, ok := resolvConfTarget(o.ProbeRoot, allMasked); ok {
+			args = append(args, "--ro-bind", src, src)
 		}
 	}
 	for _, f := range []string{

@@ -104,6 +104,44 @@ func TestArgs(t *testing.T) {
 	}
 }
 
+func TestArgsPreservesResolvConfTarget(t *testing.T) {
+	probe := t.TempDir()
+	for _, d := range []string{"etc", "run/NetworkManager"} {
+		if err := os.MkdirAll(filepath.Join(probe, filepath.FromSlash(d)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(probe, "run", "NetworkManager", "resolv.conf")
+	if err := os.WriteFile(target, []byte("nameserver 192.0.2.1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", "run", "NetworkManager", "resolv.conf"),
+		filepath.Join(probe, "etc", "resolv.conf")); err != nil {
+		t.Skipf("symlink not available: %v", err)
+	}
+
+	args := Args(Options{
+		WorkDir: "/w", SourceDir: "/w/src", BuildScript: "/b",
+		Network: true, ProbeRoot: probe,
+	})
+	bind := []string{"--ro-bind", "/run/NetworkManager/resolv.conf", "/run/NetworkManager/resolv.conf"}
+	if !containsSeq(args, bind) {
+		t.Fatalf("resolver target is not re-bound\nargs: %v", args)
+	}
+	joined := strings.Join(args, "\x00")
+	if strings.Index(joined, "--tmpfs\x00/run") > strings.Index(joined, strings.Join(bind, "\x00")) {
+		t.Fatalf("resolver bind appears before the /run tmpfs\nargs: %v", args)
+	}
+
+	offline := Args(Options{
+		WorkDir: "/w", SourceDir: "/w/src", BuildScript: "/b",
+		Network: false, ProbeRoot: probe,
+	})
+	if containsSeq(offline, bind) {
+		t.Fatalf("offline build re-bound resolv.conf\nargs: %v", offline)
+	}
+}
+
 func TestEnv(t *testing.T) {
 	t.Setenv("AWS_SECRET_ACCESS_KEY", "do-not-leak")
 	t.Setenv("https_proxy", "http://proxy.example:3128")
