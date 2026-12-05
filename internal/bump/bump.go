@@ -56,6 +56,10 @@ type Options struct {
 	// CheckDeps inspects the new source archive even for --check. Only
 	// explicit packages are supported because it downloads each source.
 	CheckDeps bool
+	// CheckBuildDeps verifies that depends and makedepends are installed
+	// before --apply --build. Explicit packages fail when anything is
+	// missing; --all-packages marks those plans blocked and continues.
+	CheckBuildDeps bool
 	// IgnoreRequirements skips the upstream minimum-version gate on --apply.
 	IgnoreRequirements bool
 
@@ -181,6 +185,11 @@ func Run(ctx context.Context, opts Options) ([]*Plan, error) {
 			if err := checkPlanSources(ctx, p, opts); err != nil {
 				p.RequirementWarnings = append(p.RequirementWarnings, err.Error())
 			}
+		}
+	}
+	if opts.Apply && opts.Build && opts.CheckBuildDeps {
+		if err := checkBuildDependencies(plans, opts.AllPackages); err != nil {
+			return plans, err
 		}
 	}
 	if opts.Apply {

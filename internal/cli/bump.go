@@ -40,6 +40,10 @@ in the recipe tree is too old (--ignore-requirements overrides this).
 --check-deps performs the same inspection for an explicit package without
 writing; --check --all-channels stays fast and does not download sources.
 
+--build first checks that the recipe's depends and makedepends are installed.
+An explicit package fails with an install hint; --all-packages marks recipes
+with missing build dependencies as blocked and continues with the rest.
+
 --all-packages scans every recipe in the selected channel(s) and, with --apply,
 applies every detected update that passes validation. Recipes that are manual,
 blocked, have no update, or fail upstream detection are reported and skipped.
@@ -149,6 +153,7 @@ func cmdBump(args []string) error {
 	if o.PR {
 		o.Commit = true
 	}
+	o.CheckBuildDeps = o.Build
 	if o.AllPackages {
 		if len(packages) > 0 {
 			return fmt.Errorf("--all-packages cannot be combined with package names")
