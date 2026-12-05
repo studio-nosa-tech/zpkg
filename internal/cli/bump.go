@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -194,6 +195,7 @@ func cmdBump(args []string) error {
 	if !check && !o.Apply && len(packages) == 0 {
 		return fmt.Errorf("usage: zpkg bump --check [pkg...] or zpkg bump <pkg> [version] --apply")
 	}
+	o.Progress = newBumpProgress(os.Stderr).Event
 	plans, err := bump.Run(context.Background(), o)
 	if err != nil {
 		return err
@@ -407,4 +409,106 @@ func firstApplied(plans []*bump.Plan) *bump.Plan {
 		}
 	}
 	return nil
+}
+
+// bumpProgress writes coarse bump progress to stderr. Scan updates reuse one
+// terminal line; prepare/build stages are kept as permanent lines so the
+// user can see how far a long batch has progressed.
+type bumpProgress struct {
+	out       io.Writer
+	tty       bool
+	color     bool
+	transient bool
+}
+
+func newBumpProgress(w io.Writer) *bumpProgress {
+	p := &bumpProgress{out: w}
+	if f, ok := w.(*os.File); ok {
+		if info, err := f.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+			p.tty = true
+			p.color = os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "dumb"
+		}
+	}
+	return p
+}
+
+func (p *bumpProgress) Event(e bump.Progress) {
+	if e.Stage == "scan-done" {
+		p.finishTransient()
+		return
+	}
+	msg := bumpProgressMessage(e)
+	if e.Stage == "scan" || e.Stage == "scanned" {
+		p.transientLine(msg)
+		return
+	}
+	p.line(msg)
+}
+
+func (p *bumpProgress) transientLine(msg string) {
+	if !p.tty {
+		p.line(msg)
+		return
+	}
+	fmt.Fprintf(p.out, "\r\033[K>>> %s", p.paint(msg))
+	p.transient = true
+}
+
+func (p *bumpProgress) line(msg string) {
+	p.finishTransient()
+	fmt.Fprintf(p.out, ">>> %s\n", p.paint(msg))
+}
+
+func (p *bumpProgress) finishTransient() {
+	if !p.transient {
+		return
+	}
+	fmt.Fprintln(p.out)
+	p.transient = false
+}
+
+func (p *bumpProgress) paint(msg string) string {
+	if !p.color {
+		return msg
+	}
+	return "\x1b[1;32m" + msg + "\x1b[0m"
+}
+
+func bumpProgressMessage(e bump.Progress) string {
+	switch e.Stage {
+	case "scan-start":
+		return fmt.Sprintf("Checking recipes (%d)", e.Total)
+	case "scan":
+		return fmt.Sprintf("Checking [%d/%d] %s/%s", e.Index, e.Total, e.Channel, e.Package)
+	case "scanned":
+		msg := fmt.Sprintf("Checking [%d/%d] %s/%s", e.Index, e.Total, e.Channel, e.Package)
+		if e.Status != "" {
+			msg += ": " + string(e.Status)
+		}
+		return msg
+	case "prepare":
+		return fmt.Sprintf("Preparing [%d/%d] %s/%s", e.Index, e.Total, e.Channel, e.Package)
+	case "prepared":
+		if e.Status == bump.StatusUpdate {
+			return fmt.Sprintf("Prepared [%d/%d] %s/%s", e.Index, e.Total, e.Channel, e.Package)
+		}
+		return fmt.Sprintf("Skipped [%d/%d] %s/%s (%s)", e.Index, e.Total, e.Channel, e.Package, e.Status)
+	case "write":
+		return fmt.Sprintf("Writing [%d/%d] %s/%s", e.Index, e.Total, e.Channel, e.Package)
+	case "build":
+		return fmt.Sprintf("Building [%d/%d] %s/%s", e.Index, e.Total, e.Channel, e.Package)
+	case "built":
+		return fmt.Sprintf("Built [%d/%d] %s/%s in %.1fs", e.Index, e.Total, e.Channel, e.Package, e.Elapsed.Seconds())
+	case "build-failed":
+		return fmt.Sprintf("Build failed: %s/%s", e.Channel, e.Package)
+	case "commit":
+		return "Creating commit / pull request"
+	case "committed":
+		if e.Note != "" {
+			return "Committed: " + e.Note
+		}
+		return "Committed"
+	default:
+		return e.Stage
+	}
 }

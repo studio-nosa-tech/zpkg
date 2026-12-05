@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/studio-nosa-tech/zpkg/internal/config"
 	"github.com/studio-nosa-tech/zpkg/internal/recipe"
@@ -63,10 +64,34 @@ type Options struct {
 	// IgnoreRequirements skips the upstream minimum-version gate on --apply.
 	IgnoreRequirements bool
 
+	// Progress receives coarse progress events while scanning, preparing and
+	// building. It must not write to stdout when JSON output is requested.
+	Progress func(Progress)
+
 	Commit bool
 	PR     bool
 	Yes    bool
 	JSON   bool
+}
+
+// Progress is one coarse progress event. Stage is one of scan-start, scan,
+// scanned, scan-done, prepare, prepared, write, build, built, build-failed,
+// commit or committed.
+type Progress struct {
+	Stage   string
+	Channel string
+	Package string
+	Index   int
+	Total   int
+	Status  Status
+	Elapsed time.Duration
+	Note    string
+}
+
+func reportProgress(opts Options, p Progress) {
+	if opts.Progress != nil {
+		opts.Progress(p)
+	}
 }
 
 // Plan is one recipe update (per channel).
@@ -140,7 +165,13 @@ func Run(ctx context.Context, opts Options) ([]*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	var plans []*Plan
+	type channelWork struct {
+		channel string
+		repos   []string
+		pkgs    []string
+	}
+	var work []channelWork
+	total := 0
 	for _, ch := range channels {
 		repos := channelRepos(tree, ch)
 		if len(repos) == 0 {
@@ -159,24 +190,40 @@ func Run(ctx context.Context, opts Options) ([]*Plan, error) {
 				return nil, err
 			}
 		}
-		for _, pkg := range pkgs {
-			p, err := planOne(ctx, tree, ch, repos, pkg, opts)
+		work = append(work, channelWork{channel: ch, repos: repos, pkgs: pkgs})
+		total += len(pkgs)
+	}
+	reportProgress(opts, Progress{Stage: "scan-start", Total: total})
+	checked := 0
+	var plans []*Plan
+	for _, w := range work {
+		for _, pkg := range w.pkgs {
+			checked++
+			reportProgress(opts, Progress{
+				Stage: "scan", Channel: w.channel, Package: pkg, Index: checked, Total: total,
+			})
+			p, err := planOne(ctx, tree, w.channel, w.repos, pkg, opts)
 			if err != nil {
-				if opts.AllPackages {
-					// A bulk run must not stop at one recipe with an
-					// unreachable or malformed upstream. Record it and
-					// continue; the summary shows what was skipped.
-					plans = append(plans, &Plan{
-						Tree: tree, Channel: ch, Package: pkg,
-						Status: StatusError, Note: err.Error(),
-					})
-					continue
+				if !opts.AllPackages {
+					reportProgress(opts, Progress{Stage: "scan-done", Total: total})
+					return nil, err
 				}
-				return nil, err
+				// A bulk run must not stop at one recipe with an
+				// unreachable or malformed upstream. Record it and
+				// continue; the summary shows what was skipped.
+				p = &Plan{
+					Tree: tree, Channel: w.channel, Package: pkg,
+					Status: StatusError, Note: err.Error(),
+				}
 			}
 			plans = append(plans, p)
+			reportProgress(opts, Progress{
+				Stage: "scanned", Channel: w.channel, Package: pkg, Index: checked, Total: total,
+				Status: p.Status,
+			})
 		}
 	}
+	reportProgress(opts, Progress{Stage: "scan-done", Total: total})
 	if opts.CheckDeps && !opts.Apply {
 		for _, p := range plans {
 			if p.Status != StatusUpdate {
@@ -193,11 +240,18 @@ func Run(ctx context.Context, opts Options) ([]*Plan, error) {
 		}
 	}
 	if opts.Apply {
-		var prepared []*Plan
+		var prepareTargets []*Plan
 		for _, p := range plans {
-			if p.Status != StatusUpdate {
-				continue
+			if p.Status == StatusUpdate {
+				prepareTargets = append(prepareTargets, p)
 			}
+		}
+		var prepared []*Plan
+		for i, p := range prepareTargets {
+			reportProgress(opts, Progress{
+				Stage: "prepare", Channel: p.Channel, Package: p.Package,
+				Index: i + 1, Total: len(prepareTargets),
+			})
 			if err := preparePlan(ctx, p, opts); err != nil {
 				if opts.AllPackages {
 					// Nothing has been written yet. Leave this recipe
@@ -207,14 +261,30 @@ func Run(ctx context.Context, opts Options) ([]*Plan, error) {
 						p.Status = StatusError
 					}
 					p.Note = err.Error()
+					reportProgress(opts, Progress{
+						Stage: "prepared", Channel: p.Channel, Package: p.Package,
+						Index: i + 1, Total: len(prepareTargets), Status: p.Status, Note: p.Note,
+					})
 					continue
 				}
+				reportProgress(opts, Progress{
+					Stage: "prepared", Channel: p.Channel, Package: p.Package,
+					Index: i + 1, Total: len(prepareTargets), Status: p.Status, Note: err.Error(),
+				})
 				return plans, err
 			}
 			prepared = append(prepared, p)
+			reportProgress(opts, Progress{
+				Stage: "prepared", Channel: p.Channel, Package: p.Package,
+				Index: i + 1, Total: len(prepareTargets), Status: p.Status,
+			})
 		}
 		var backups []backup
-		for _, p := range prepared {
+		for i, p := range prepared {
+			reportProgress(opts, Progress{
+				Stage: "write", Channel: p.Channel, Package: p.Package,
+				Index: i + 1, Total: len(prepared),
+			})
 			bs, err := writePlan(p)
 			if err != nil {
 				restoreBackups(backups)
@@ -230,20 +300,37 @@ func Run(ctx context.Context, opts Options) ([]*Plan, error) {
 				backups = append(backups, bs...)
 			}
 		}
-		for _, p := range prepared {
+		for i, p := range prepared {
 			if opts.Build {
+				start := time.Now()
+				reportProgress(opts, Progress{
+					Stage: "build", Channel: p.Channel, Package: p.Package,
+					Index: i + 1, Total: len(prepared),
+				})
 				if err := buildPlan(p, opts); err != nil {
+					reportProgress(opts, Progress{
+						Stage: "build-failed", Channel: p.Channel, Package: p.Package,
+						Index: i + 1, Total: len(prepared), Note: err.Error(),
+					})
 					restoreBackups(backups)
 					return plans, err
 				}
 				if p.Companion != nil {
 					if err := buildPlan(p.Companion, opts); err != nil {
+						reportProgress(opts, Progress{
+							Stage: "build-failed", Channel: p.Channel, Package: p.Companion.Package,
+							Index: i + 1, Total: len(prepared), Note: err.Error(),
+						})
 						restoreBackups(backups)
 						return plans, err
 					}
 					p.Companion.Built = true
 				}
 				p.Built = true
+				reportProgress(opts, Progress{
+					Stage: "built", Channel: p.Channel, Package: p.Package,
+					Index: i + 1, Total: len(prepared), Elapsed: time.Since(start),
+				})
 			}
 		}
 		for _, p := range prepared {
@@ -254,9 +341,21 @@ func Run(ctx context.Context, opts Options) ([]*Plan, error) {
 		}
 	}
 	if opts.Commit || opts.PR {
+		reportProgress(opts, Progress{Stage: "commit"})
 		if err := commitPlans(tree, plans, opts); err != nil {
 			return plans, err
 		}
+		note := ""
+		for _, p := range plans {
+			if p.Applied {
+				note = p.Branch
+				if p.PRURL != "" {
+					note = p.PRURL
+				}
+				break
+			}
+		}
+		reportProgress(opts, Progress{Stage: "committed", Note: note})
 	}
 	return plans, nil
 }

@@ -201,6 +201,20 @@ zpkg bump --all-packages --all-channels --apply --build --pr --yes
 - `--all-channels` は一括 PR 用。マージはチャンネルごとに
   unstable → testing → stable の順で確認する
 
+### 実行中の進捗
+
+`--check` / `--apply` の間は stderr に進捗を出す。端末では検出行をその場で
+更新し、パイプやログでは 1 行ずつ残す。
+
+```text
+>>> Checking [12/480] testing/curl
+>>> Preparing [3/24] testing/curl
+>>> Building [3/24] testing/curl
+>>> Built [3/24] testing/curl in 42.1s
+```
+
+`--json` の計画 JSON は stdout のままなので、進捗と混ざらない。
+
 ### `--pr` と GitHub CLI
 
 `--pr --yes` はブランチを push したうえで PR を作る。`gh` が PATH にあれば
