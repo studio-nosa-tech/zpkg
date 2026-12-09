@@ -50,6 +50,8 @@ Usage:
   zpkg info <pkg[@slot]>...   installed metadata and all available recipes
   zpkg owner <path>...        which package owns a path
   zpkg world                  packages installed explicitly
+  zpkg orphans [--json]       installed packages not reachable from world
+  zpkg orphans --prune [-y]   remove orphans, dependents first (needs -y)
   zpkg search <term>          search recipe repos
   zpkg mkindex [dir]          write index.json for a binary package
                               repository dir (default: the local binpkg cache)
@@ -271,6 +273,8 @@ func Run(args []string) error {
 		return withArgs(cmd, rest, cmdOwner)
 	case "world":
 		return cmdWorld()
+	case "orphans":
+		return cmdOrphans(rest)
 	case "search":
 		return withArgs(cmd, rest, cmdSearch)
 	case "use":

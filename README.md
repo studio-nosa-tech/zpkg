@@ -68,6 +68,7 @@ Total: 2 packages (1 target, 1 dependency)
 | `info <pkg[@slot]>...` | インストール済みメタデータと利用可能な全バージョン/スロット |
 | `owner <path>...` | パスの所有パッケージ |
 | `world` | 明示インストール一覧(`name@slot` はその slot のみ表示) |
+| `orphans [--json]` / `orphans --prune [-y]` | world から到達できないインストール済みパッケージを全 slot について検出。`--prune` は依存される側を後に削除し、孤児集合外に依存先があるものと循環は残す。`-y` が無い場合は削除計画のみ |
 | `search <term>` | レシピ検索(バージョン/スロットごと) |
 | `use [flag\|-flag]...` / `use --package <pkg> ...` | USE フラグの表示・編集(グローバル / package.use) |
 | `mkindex [--key <private>] [--generation N] [--expires ...] [dir]` | binpkg リポジトリ用 `index.json` を生成。`--key` で署名し `keys/<keyid>.pub` も出力 |
