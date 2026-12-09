@@ -20,13 +20,19 @@ import (
 
 const syncUsage = `Usage:
   zpkg sync [--from <dir|tarball|URL>] [--dest <dir>] [--git] [--branch <name>]
-            [-n] [--allow-unsigned]
+            [--channel <name>] [-n] [--allow-unsigned]
 
 Replace the recipe tree as a whole. The source may be:
   - a stage3 tarball (only usr/share/zignos/recipes is extracted)
   - a recipe-only tarball/directory
   - a directory containing usr/share/zignos/recipes
   - a git repository (--git, or RECIPEGIT=1 in /etc/zpkg/sync.conf)
+
+--channel updates only one release channel (stable/, testing/, unstable/)
+from the source tree; the other channels in --dest are left untouched. The
+source channel is verified against its own manifest when present, otherwise
+against the source tree's top-level manifest. A mixed tree drops the
+destination's top-level manifest and .zpkg-git stamp.
 
 The tree may have release channels (stable/, testing/, unstable/, each with
 core/ and main/) or the legacy flat layout (core/ and main/ at the top).
@@ -48,6 +54,7 @@ type syncOptions struct {
 	allowUnsigned bool
 	git           bool
 	branch        string
+	channel       string
 }
 
 type categoryCounts struct {
@@ -107,6 +114,12 @@ func parseSyncArgs(args []string) (syncOptions, error) {
 			o.allowUnsigned = true
 		case a == "--git":
 			o.git = true
+		case a == "--channel":
+			if i+1 >= len(args) {
+				return o, fmt.Errorf("--channel needs an argument")
+			}
+			i++
+			o.channel = args[i]
 		case a == "--branch":
 			if i+1 >= len(args) {
 				return o, fmt.Errorf("--branch needs an argument")
@@ -129,6 +142,8 @@ func parseSyncArgs(args []string) (syncOptions, error) {
 			o.dest = strings.TrimPrefix(a, "--dest=")
 		case strings.HasPrefix(a, "--branch="):
 			o.branch = strings.TrimPrefix(a, "--branch=")
+		case strings.HasPrefix(a, "--channel="):
+			o.channel = strings.TrimPrefix(a, "--channel=")
 		case strings.HasPrefix(a, "-"):
 			return o, fmt.Errorf("unknown option %q", a)
 		default:
@@ -181,12 +196,27 @@ func cmdSync(args []string) error {
 		branch = cfg.RecipeBranch
 	}
 	allowUnsigned := o.allowUnsigned || cfg.RecipeAllowUnsigned
+	if o.channel != "" {
+		if o.git || cfg.RecipeGit || isGitSource(from) {
+			return fmt.Errorf("--channel requires a directory or tarball source, not git")
+		}
+		valid := false
+		for _, ch := range config.Channels {
+			if o.channel == ch {
+				valid = true
+				break
+			}
+		}
+		if !valid {
+			return fmt.Errorf("unknown channel %q (want %s)", o.channel, strings.Join(config.Channels, ", "))
+		}
+	}
 	phase("Syncing recipes from %s", from)
 	var stats syncStats
 	if o.git || cfg.RecipeGit || isGitSource(from) {
 		stats, err = syncGitRecipes(cfg, from, branch, dest, allowUnsigned, o.dryRun)
 	} else {
-		stats, err = syncRecipes(cfg, from, dest, allowUnsigned, o.dryRun)
+		stats, err = syncRecipes(cfg, from, dest, o.channel, allowUnsigned, o.dryRun)
 	}
 	if err != nil {
 		return err
@@ -210,7 +240,7 @@ func cmdSync(args []string) error {
 // syncRecipes stages the source tree in a sibling temporary directory and
 // swaps it with dest only after validation and signature verification. A
 // failed copy/extraction/verification never touches the working tree.
-func syncRecipes(cfg config.Config, from, dest string, allowUnsigned, dryRun bool) (syncStats, error) {
+func syncRecipes(cfg config.Config, from, dest, channel string, allowUnsigned, dryRun bool) (syncStats, error) {
 	parent := filepath.Dir(dest)
 	tmp, err := os.MkdirTemp(parent, ".zignos-recipes-sync-")
 	if err != nil {
@@ -258,7 +288,96 @@ func syncRecipes(cfg config.Config, from, dest string, allowUnsigned, dryRun boo
 		}
 	}
 
+	if channel != "" {
+		return installRecipeChannel(cfg, srcRoot, channel, dest, allowUnsigned, dryRun)
+	}
 	return installRecipeTree(cfg, srcRoot, dest, allowUnsigned, dryRun, nil)
+}
+
+// installRecipeChannel replaces one channel directory in dest. The source
+// channel is verified with its own manifest when present, otherwise with the
+// source tree's top-level manifest (which also covers every channel file).
+// The destination's top-level manifest and git stamp no longer describe the
+// mixed tree, so they are removed.
+func installRecipeChannel(cfg config.Config, srcRoot, channel, dest string, allowUnsigned, dryRun bool) (syncStats, error) {
+	srcChannel := filepath.Join(srcRoot, channel)
+	if !hasCategories(srcChannel) {
+		return syncStats{}, fmt.Errorf("%s: channel %q has no core/ and main/", srcRoot, channel)
+	}
+	staged, err := scanRecipeTree(srcChannel)
+	if err != nil {
+		return syncStats{}, err
+	}
+	stats := syncStats{channels: map[string]categoryCounts{channel: staged.channels["legacy"]}}
+
+	verified, err := verifyChannelSource(cfg, srcRoot, srcChannel, allowUnsigned)
+	if err != nil {
+		return stats, err
+	}
+	if verified == nil {
+		fmt.Fprintln(os.Stderr, "zpkg: warning: recipe tree is unsigned (allowed by --allow-unsigned / ZPKG_ALLOW_UNSIGNED)")
+	} else if cfg.DB != "" {
+		statePath := filepath.Join(cfg.DB, ".security.json")
+		key := security.Key("recipes-channel", filepath.Join(dest, channel))
+		store, err := security.Load(statePath)
+		if err != nil {
+			return stats, err
+		}
+		if err := store.Check(key, verified.Manifest.Generation, verified.SHA256); err != nil {
+			return stats, err
+		}
+		if !dryRun {
+			store.Update(key, security.Entry{
+				Kind:       "recipes-channel",
+				Identity:   filepath.Join(dest, channel),
+				KeyID:      verified.Manifest.KeyID,
+				Generation: verified.Manifest.Generation,
+				SHA256:     verified.SHA256,
+			})
+			if err := store.Save(statePath); err != nil {
+				return stats, err
+			}
+		}
+	}
+	if dryRun {
+		return stats, nil
+	}
+
+	tmp, err := os.MkdirTemp(filepath.Dir(dest), ".zignos-recipes-channel-")
+	if err != nil {
+		return stats, err
+	}
+	defer os.RemoveAll(tmp)
+	staging := filepath.Join(tmp, channel)
+	if err := copyTree(srcChannel, staging); err != nil {
+		return stats, err
+	}
+	target := filepath.Join(dest, channel)
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		return stats, err
+	}
+	if err := swapTree(staging, target); err != nil {
+		return stats, err
+	}
+	for _, stale := range []string{recipesig.ManifestName, recipesig.SignatureName, ".zpkg-git"} {
+		if err := os.Remove(filepath.Join(dest, stale)); err != nil && !os.IsNotExist(err) {
+			return stats, err
+		}
+	}
+	return stats, nil
+}
+
+// verifyChannelSource prefers <channel>/recipes.manifest and falls back to
+// the source tree's top-level manifest.
+func verifyChannelSource(cfg config.Config, srcRoot, srcChannel string, allowUnsigned bool) (*recipesig.Verified, error) {
+	keys, err := sign.LoadKeyring(cfg.TrustedKeys)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(srcChannel, recipesig.ManifestName)); err == nil {
+		return recipesig.Verify(srcChannel, keys, allowUnsigned, cfg.AllowExpired)
+	}
+	return recipesig.Verify(srcRoot, keys, allowUnsigned, cfg.AllowExpired)
 }
 
 // installRecipeTree copies a resolved source tree into a staging directory,

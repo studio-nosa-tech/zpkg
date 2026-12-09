@@ -98,7 +98,7 @@ func TestSyncRecipesDirectory(t *testing.T) {
 	dest := t.TempDir()
 	writeRecipe(t, dest, "core", "old", "0")
 
-	stats, err := syncRecipes(testSyncConfig(t), src, dest, false, false)
+	stats, err := syncRecipes(testSyncConfig(t), src, dest, "", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +125,7 @@ func TestSyncRecipesDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := syncRecipes(testSyncConfig(t), src, dest, false, true); err != nil {
+	if _, err := syncRecipes(testSyncConfig(t), src, dest, "", false, true); err != nil {
 		t.Fatal(err)
 	}
 	after, err := os.ReadFile(filepath.Join(dest, "core", "foo", "version"))
@@ -139,7 +139,7 @@ func TestSyncRecipesInvalidLeavesTarget(t *testing.T) {
 	writeRecipe(t, src, "core", "foo", "1") // no main
 	dest := t.TempDir()
 	writeRecipe(t, dest, "core", "old", "0")
-	if _, err := syncRecipes(testSyncConfig(t), src, dest, false, false); err == nil {
+	if _, err := syncRecipes(testSyncConfig(t), src, dest, "", false, false); err == nil {
 		t.Fatal("sync of incomplete tree succeeded")
 	}
 	if _, err := os.Stat(filepath.Join(dest, "core", "old", "version")); err != nil {
@@ -205,7 +205,7 @@ func TestSyncRecipesStage3Archive(t *testing.T) {
 	}
 
 	dest := t.TempDir()
-	stats, err := syncRecipes(testSyncConfig(t), archive, dest, false, false)
+	stats, err := syncRecipes(testSyncConfig(t), archive, dest, "", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +249,7 @@ func TestSyncRecipesURL(t *testing.T) {
 	defer srv.Close()
 
 	dest := t.TempDir()
-	stats, err := syncRecipes(testSyncConfig(t), srv.URL+"/recipes.tar.gz", dest, false, false)
+	stats, err := syncRecipes(testSyncConfig(t), srv.URL+"/recipes.tar.gz", dest, "", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +292,7 @@ func TestSyncRecipesSignedAndRollback(t *testing.T) {
 		DB:          t.TempDir(),
 		TrustedKeys: trusted,
 	}
-	if _, err := syncRecipes(cfg, src, dest, false, false); err != nil {
+	if _, err := syncRecipes(cfg, src, dest, "", false, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "core", "foo", "build")); err != nil {
@@ -306,7 +306,7 @@ func TestSyncRecipesSignedAndRollback(t *testing.T) {
 	if _, err := recipesig.Sign(src, priv, 2, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := syncRecipes(cfg, src, dest, false, false); err != nil {
+	if _, err := syncRecipes(cfg, src, dest, "", false, false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -314,7 +314,7 @@ func TestSyncRecipesSignedAndRollback(t *testing.T) {
 	if _, err := recipesig.Sign(src, priv, 1, time.Now().Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := syncRecipes(cfg, src, dest, false, false); err == nil {
+	if _, err := syncRecipes(cfg, src, dest, "", false, false); err == nil {
 		t.Fatal("rollback to generation 1 was accepted")
 	}
 	// The rejected tree must not have replaced the target.
@@ -330,7 +330,7 @@ func TestSyncRecipesSignedAndRollback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "core", "foo", "build"), []byte("#!/bin/sh\necho evil\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := syncRecipes(cfg, src, dest, false, false); err == nil {
+	if _, err := syncRecipes(cfg, src, dest, "", false, false); err == nil {
 		t.Fatal("tampered recipe tree was accepted")
 	}
 
@@ -339,10 +339,10 @@ func TestSyncRecipesSignedAndRollback(t *testing.T) {
 	unsigned := t.TempDir()
 	writeRecipe(t, unsigned, "core", "foo", "1")
 	writeRecipe(t, unsigned, "main", "bar", "2")
-	if _, err := syncRecipes(cfg, unsigned, dest, false, false); err == nil {
+	if _, err := syncRecipes(cfg, unsigned, dest, "", false, false); err == nil {
 		t.Fatal("unsigned tree accepted without --allow-unsigned")
 	}
-	if _, err := syncRecipes(cfg, unsigned, dest, true, true); err != nil {
+	if _, err := syncRecipes(cfg, unsigned, dest, "", true, true); err != nil {
 		t.Fatalf("unsigned tree with --allow-unsigned: %v", err)
 	}
 	bad := t.TempDir()
@@ -354,7 +354,7 @@ func TestSyncRecipesSignedAndRollback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bad, recipesig.SignatureName), []byte("garbage"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := syncRecipes(cfg, bad, dest, true, true); err == nil {
+	if _, err := syncRecipes(cfg, bad, dest, "", true, true); err == nil {
 		t.Fatal("invalid signature accepted with --allow-unsigned")
 	}
 }
@@ -409,7 +409,7 @@ func TestSyncRecipesChannels(t *testing.T) {
 	writeRecipe(t, dest, "core", "old", "0")
 	writeRecipe(t, dest, "main", "old2", "0")
 
-	stats, err := syncRecipes(testSyncConfig(t), src, dest, false, false)
+	stats, err := syncRecipes(testSyncConfig(t), src, dest, "", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,7 +464,7 @@ func TestSyncRecipesChannelArchive(t *testing.T) {
 	}
 
 	dest := t.TempDir()
-	stats, err := syncRecipes(testSyncConfig(t), archive, dest, false, false)
+	stats, err := syncRecipes(testSyncConfig(t), archive, dest, "", false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -598,5 +598,60 @@ func TestParseGitSyncArgs(t *testing.T) {
 	}
 	if !isGitSource("https://example.invalid/r.git") || !isGitSource("git@example.invalid:r") || isGitSource("https://example.invalid/r.tar.xz") {
 		t.Fatal("isGitSource detection is wrong")
+	}
+}
+
+func TestSyncChannelDirectory(t *testing.T) {
+	src := t.TempDir()
+	writeRecipe(t, filepath.Join(src, "stable"), "core", "foo", "1")
+	writeRecipe(t, filepath.Join(src, "stable"), "main", "bar", "1")
+	writeRecipe(t, filepath.Join(src, "testing"), "core", "foo", "2")
+	writeRecipe(t, filepath.Join(src, "testing"), "main", "bar", "2")
+
+	dest := t.TempDir()
+	writeRecipe(t, filepath.Join(dest, "stable"), "core", "old", "0")
+	writeRecipe(t, filepath.Join(dest, "testing"), "core", "old", "0")
+	if err := os.WriteFile(filepath.Join(dest, recipesig.ManifestName), []byte("stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, ".zpkg-git"), []byte("stale\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := testSyncConfig(t)
+	stats, err := syncRecipes(cfg, src, dest, "testing", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.channels["testing"].core != 1 || stats.channels["testing"].main != 1 {
+		t.Fatalf("stats = %+v", stats)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "testing", "core", "foo", "version")); err != nil {
+		t.Fatalf("testing/foo not installed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "testing", "core", "old")); !os.IsNotExist(err) {
+		t.Fatalf("testing/old still present: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "stable", "core", "old")); err != nil {
+		t.Fatalf("stable channel was modified: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "stable", "core", "foo")); !os.IsNotExist(err) {
+		t.Fatalf("stable channel received testing files: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, recipesig.ManifestName)); !os.IsNotExist(err) {
+		t.Fatalf("top-level manifest not removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, ".zpkg-git")); !os.IsNotExist(err) {
+		t.Fatalf("git stamp not removed: %v", err)
+	}
+}
+
+func TestSyncChannelMissingSourceChannel(t *testing.T) {
+	src := t.TempDir()
+	writeRecipe(t, filepath.Join(src, "stable"), "core", "foo", "1")
+	dest := t.TempDir()
+	cfg := testSyncConfig(t)
+	if _, err := syncRecipes(cfg, src, dest, "testing", true, false); err == nil {
+		t.Fatal("expected a missing channel error")
 	}
 }
