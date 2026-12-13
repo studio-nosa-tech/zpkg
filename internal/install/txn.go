@@ -183,7 +183,7 @@ func rollbackInstall(root string, db pkgdb.DB, j *txnJournal) error {
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
 		}
-		if err := os.Rename(bk, dst); err != nil {
+		if err := moveFile(bk, dst); err != nil {
 			return err
 		}
 	}

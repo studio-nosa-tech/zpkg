@@ -75,7 +75,7 @@ func Apply(rec *pkgdb.Rec, destroot, root string, db pkgdb.DB) error {
 					if err := appendJournalEvent(db, "replaced", e.Path); err != nil {
 						return err
 					}
-					if err := os.Rename(dst, bk); err != nil {
+					if err := moveFile(dst, bk); err != nil {
 						return err
 					}
 				} else {
@@ -218,7 +218,7 @@ func pruneObsolete(old, rec *pkgdb.Rec, root, backup string, db pkgdb.DB, j *txn
 		if err := appendJournalEvent(db, "replaced", e.Path); err != nil {
 			return err
 		}
-		if err := os.Rename(p, bk); err != nil {
+		if err := moveFile(p, bk); err != nil {
 			return err
 		}
 	}
